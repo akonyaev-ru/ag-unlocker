@@ -173,6 +173,13 @@ fn expand_custom_path(p: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
         for sub in [
             p.join("resources").join("bin"),
             p.join("resources").join("app").join("extensions").join("antigravity").join("bin"),
+            p.join("Contents").join("Resources").join("bin"),
+            p.join("Contents")
+                .join("Resources")
+                .join("app")
+                .join("extensions")
+                .join("antigravity")
+                .join("bin"),
             p.join("bin"),
             p.to_path_buf(),
         ] {
@@ -205,9 +212,13 @@ fn expand_custom_path(p: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
                 }
             }
         }
-        let main_js = p.join("resources").join("app").join("out").join("main.js");
-        if main_js.is_file() {
-            jss.push(main_js);
+        for main_js in [
+            p.join("resources").join("app").join("out").join("main.js"),
+            p.join("Contents").join("Resources").join("app").join("out").join("main.js"),
+        ] {
+            if main_js.is_file() {
+                jss.push(main_js);
+            }
         }
     }
     (bins, jss)
@@ -257,7 +268,61 @@ fn dedup_paths(paths: Vec<PathBuf>) -> Vec<PathBuf> {
     out
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+fn find_bin_targets(extra: &[PathBuf]) -> Vec<PathBuf> {
+    let home = home_dir();
+    let mut out = vec![
+        PathBuf::from("/Applications/Antigravity.app/Contents/Resources/bin/language_server"),
+        home.join("Applications/Antigravity.app/Contents/Resources/bin/language_server"),
+        home.join(".gemini/bin/agy"),
+        home.join(".local/bin/agy"),
+    ];
+    for app_root in [
+        PathBuf::from("/Applications/Antigravity IDE.app"),
+        home.join("Applications/Antigravity IDE.app"),
+    ] {
+        let ext_bin = app_root
+            .join("Contents")
+            .join("Resources")
+            .join("app")
+            .join("extensions")
+            .join("antigravity")
+            .join("bin");
+        if let Ok(entries) = fs::read_dir(&ext_bin) {
+            for entry in entries.flatten() {
+                let fp = entry.path();
+                if fp.is_file() {
+                    if let Some(name) = fp.file_name().and_then(|n| n.to_str()) {
+                        if name.starts_with("language_server") {
+                            out.push(fp);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for cp in load_saved_paths().into_iter().chain(extra.iter().cloned()) {
+        let (cb, _) = expand_custom_path(&cp);
+        out.extend(cb);
+    }
+    dedup_paths(out)
+}
+
+#[cfg(target_os = "macos")]
+fn find_js_targets(extra: &[PathBuf]) -> Vec<PathBuf> {
+    let home = home_dir();
+    let mut out = vec![
+        PathBuf::from("/Applications/Antigravity IDE.app/Contents/Resources/app/out/main.js"),
+        home.join("Applications/Antigravity IDE.app/Contents/Resources/app/out/main.js"),
+    ];
+    for cp in load_saved_paths().into_iter().chain(extra.iter().cloned()) {
+        let (_, cj) = expand_custom_path(&cp);
+        out.extend(cj);
+    }
+    dedup_paths(out)
+}
+
+#[cfg(all(not(windows), not(target_os = "macos")))]
 fn find_bin_targets(extra: &[PathBuf]) -> Vec<PathBuf> {
     let home = home_dir();
     let mut out = vec![
@@ -272,7 +337,7 @@ fn find_bin_targets(extra: &[PathBuf]) -> Vec<PathBuf> {
     dedup_paths(out)
 }
 
-#[cfg(not(windows))]
+#[cfg(all(not(windows), not(target_os = "macos")))]
 fn find_js_targets(extra: &[PathBuf]) -> Vec<PathBuf> {
     let mut out = vec![PathBuf::from("/opt/antigravity-ide-Linux/resources/app/out/main.js")];
     for cp in load_saved_paths().into_iter().chain(extra.iter().cloned()) {
@@ -416,6 +481,21 @@ fn replace_subslice(data: &mut [u8], old: &[u8], new: &[u8]) -> usize {
     count
 }
 
+#[cfg(target_os = "macos")]
+fn codesign_adhoc(p: &Path) -> Result<(), String> {
+    let out = Command::new("codesign")
+        .args(["--force", "--sign", "-"])
+        .arg(p)
+        .output()
+        .map_err(|e| format!("не удалось запустить codesign: {e}"))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        Err(if stderr.is_empty() { format!("код выхода {}", out.status) } else { stderr })
+    }
+}
+
 fn patch_binary(p: &Path) -> String {
     if !p.exists() {
         return "нет файла".into();
@@ -437,7 +517,19 @@ fn patch_binary(p: &Path) -> String {
     }
     let patched = replace_subslice(&mut data, OLD, NEW);
     match write_atomic(p, &data) {
-        Ok(()) => format!("пропатчено вхождений: {patched}"),
+        Ok(()) => {
+            #[cfg(target_os = "macos")]
+            {
+                match codesign_adhoc(p) {
+                    Ok(()) => format!("пропатчено вхождений: {patched} (codesign OK)"),
+                    Err(e) => format!("пропатчено вхождений: {patched}, ОШИБКА codesign: {e}"),
+                }
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                format!("пропатчено вхождений: {patched}")
+            }
+        }
         Err(e) if is_busy_err(&e) => "ОШИБКА: файл занят (закройте Antigravity / agy)".into(),
         Err(e) => format!("ошибка записи: {e}"),
     }
@@ -920,7 +1012,9 @@ fn open_url(url: &str) {
     println!("Чат поддержки: {url}");
     #[cfg(windows)]
     let res = Command::new("cmd").args(["/C", "start", "", url]).spawn();
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    let res = Command::new("open").arg(url).spawn();
+    #[cfg(all(not(windows), not(target_os = "macos")))]
     let res = Command::new("xdg-open").arg(url).spawn();
     if let Err(e) = res {
         println!("Не удалось открыть браузер автоматически ({e}). Скопируйте ссылку выше вручную.");
