@@ -15,11 +15,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-14
+          - os: macos-latest
             target: aarch64-apple-darwin
             artifact: ag-unblock-macos-arm64
             bin: ag-unblock
-          - os: macos-14
+          - os: macos-latest
             target: x86_64-apple-darwin
             artifact: ag-unblock-macos-x64
             bin: ag-unblock
