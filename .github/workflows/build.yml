@@ -17,20 +17,24 @@ jobs:
         include:
           - os: macos-latest
             target: aarch64-apple-darwin
-            artifact: ag-unblock-macos-arm64
+            artifact: ag-unblock-macos-arm64.tar.gz
             bin: ag-unblock
+            archive: true
           - os: macos-latest
             target: x86_64-apple-darwin
-            artifact: ag-unblock-macos-x64
+            artifact: ag-unblock-macos-x64.tar.gz
             bin: ag-unblock
+            archive: true
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
             artifact: ag-unblock-linux-x64
             bin: ag-unblock
+            archive: false
           - os: windows-latest
             target: x86_64-pc-windows-msvc
             artifact: ag-unblock-windows-x64.exe
             bin: ag-unblock.exe
+            archive: false
 
     runs-on: ${{ matrix.os }}
     steps:
@@ -47,7 +51,11 @@ jobs:
           RUSTFLAGS: "--remap-path-prefix=${{ github.workspace }}=/src --remap-path-prefix=${{ env.HOME }}=/home"
         run: |
           cargo build --release --target ${{ matrix.target }}
-          cp "target/${{ matrix.target }}/release/${{ matrix.bin }}" "${{ matrix.artifact }}"
+          if [ "${{ matrix.archive }}" = "true" ]; then
+            tar -czf "${{ matrix.artifact }}" -C "target/${{ matrix.target }}/release" "${{ matrix.bin }}"
+          else
+            cp "target/${{ matrix.target }}/release/${{ matrix.bin }}" "${{ matrix.artifact }}"
+          fi
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
@@ -69,4 +77,5 @@ jobs:
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
+          generate_release_notes: true
           files: dist/*

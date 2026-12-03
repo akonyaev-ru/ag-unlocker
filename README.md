@@ -1,13 +1,13 @@
 # ag-unblock-rs
 
-Компактная (~640 строк) Rust-версия утилиты для снятия клиентской региональной блокировки Google Antigravity (2.0 Desktop, IDE, CLI) на Linux и Windows 10.
+Компактная Rust-версия утилиты для снятия клиентской региональной блокировки Google Antigravity (2.0 Desktop, IDE, CLI) на Linux, Windows и macOS (Apple Silicon `arm64` и Intel `x64`).
 
 Без локального прокси и без изменения системного DNS — сетевой уровень (DNS-подмена или системный VPN) настраивается отдельно на стороне ОС, а утилита патчит клиентский гейт и проверяет прохождение трафика до gate-хостов.
 
 ## Возможности
 
 - Единый бинарь без внешних зависимостей (на Windows требуются только штатные системные DLL).
-- **Клиентский патч бинарей**: переименование литерала `ineligible` → `inexigible` (10 байт → 10 байт, смещения и размер файла сохраняются) в `language_server` / `language_server*.exe` и `agy` / `agy.exe`.
+- **Клиентский патч бинарей**: переименование литерала `ineligible` → `inexigible` (10 байт → 10 байт, смещения и размер файла сохраняются) в `language_server` / `language_server*.exe` и `agy` / `agy.exe`. На macOS после патча автоматически выполняется ad-hoc переподпись (`codesign --force --sign -`).
 - **Патч IDE (`main.js`)**: переписывает обработчик входа до `AUTH_SUCCESS` с `userTier: pro`, проверяет баланс `{}` и синтаксис через `node --check` (при отсутствии Node.js на Windows есть флаг `--no-node`).
 - **Бэкапы и атомарный откат**: сохраняет оригиналы в `backup/` рядом с бинарником (`<файл>.<sha1 пути[:12]>`), перезапись через временный файл (`write_atomic`).
 - **Проверка сети (`verify`)**: системный DNS + TLS-проверка через `rustls` / `webpki-roots` / `x509-parser` + пробный запрос `POST /v1internal:loadCodeAssist` (ожидается HTTP 401 `UNAUTHENTICATED`).
@@ -45,6 +45,19 @@ ag-unblock add-path "/путь/к/папке"  # сохранить кастом
 
 На Windows перед `apply` / `revert` закройте Antigravity / Antigravity IDE / `agy.exe`.
 
+### macOS (Apple Silicon и Intel)
+
+Скачайте архив под вашу архитектуру (`ag-unblock-macos-arm64.tar.gz` для M1–M4 или `ag-unblock-macos-x64.tar.gz` для Intel) из [Releases](../../releases), распакуйте и запустите в Терминале:
+
+```bash
+tar -xzf ag-unblock-macos-arm64.tar.gz
+xattr -dr com.apple.quarantine ./ag-unblock 2>/dev/null
+chmod +x ./ag-unblock
+./ag-unblock
+```
+
+*(Если для записи в `/Applications/Antigravity.app` или `/Applications/Antigravity IDE.app` не хватает прав, запустите через `sudo ./ag-unblock`.)*
+
 ## Сборка
 
 ### Linux
@@ -63,8 +76,8 @@ $env:AR = 'C:\w64devkit\bin\ar.exe'
 cargo build --release
 ```
 
-Готовые бинарники под Linux и Windows x64 доступны в [Releases](../../releases).
+Готовые бинарники под Linux x64, Windows x64 и macOS (Apple Silicon `arm64` / Intel `x64`) доступны в [Releases](../../releases).
 
 ## Контрибьюторы
 
-- **Google Gemini** — кроссплатформенный порт на Rust, сборка под Linux/Windows 10 и отладка.
+- **Google Gemini** — кроссплатформенный порт на Rust, сборка под Linux/Windows/macOS и отладка.
