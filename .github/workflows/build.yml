@@ -10,30 +10,42 @@ permissions:
   contents: write
 
 jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Run unit tests
+        run: cargo test
+
   build:
+    needs: test
     strategy:
       fail-fast: false
       matrix:
         include:
           - os: macos-latest
             target: aarch64-apple-darwin
-            artifact: ag-unblock-macos-arm64.tar.gz
-            bin: ag-unblock
+            artifact: ag-unlocker-macos-arm64.tar.gz
+            bin: ag-unlocker
             archive: true
           - os: macos-latest
             target: x86_64-apple-darwin
-            artifact: ag-unblock-macos-x64.tar.gz
-            bin: ag-unblock
+            artifact: ag-unlocker-macos-x64.tar.gz
+            bin: ag-unlocker
             archive: true
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
-            artifact: ag-unblock-linux-x64
-            bin: ag-unblock
+            artifact: ag-unlocker-linux-x64
+            bin: ag-unlocker
             archive: false
           - os: windows-latest
             target: x86_64-pc-windows-msvc
-            artifact: ag-unblock-windows-x64.exe
-            bin: ag-unblock.exe
+            artifact: ag-unlocker-windows-x64.exe
+            bin: ag-unlocker.exe
             archive: false
 
     runs-on: ${{ matrix.os }}

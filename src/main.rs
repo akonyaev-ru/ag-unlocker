@@ -15,7 +15,8 @@ use x509_parser::prelude::parse_x509_certificate;
 
 const OLD: &[u8] = b"ineligible";
 const NEW: &[u8] = b"inexigible";
-const SUPPORT_URL: &str = "https://t.me/+_jsj3pvTqwc4Yzg6";
+const JS_PATCH_MARKER: &[u8] = b"/*ag-unlocker-patched*/";
+const JS_LEGACY_MARKER: &[u8] = b"let __res={settings:{},userTier:{id:\"pro\",description:\"Pro\"}};";
 
 const GATE_HOSTS: &[&str] = &[
     "daily-cloudcode-pa.googleapis.com",
@@ -112,15 +113,14 @@ fn backup_key(p: &Path) -> String {
     }
 }
 
-fn backup_path(p: &Path) -> PathBuf {
+fn backup_path_in(dir: &Path, p: &Path) -> PathBuf {
     let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("target");
-    backup_dir().join(format!("{name}.{}", backup_key(p)))
+    dir.join(format!("{name}.{}", backup_key(p)))
 }
 
-fn ensure_backup(p: &Path) -> io::Result<PathBuf> {
-    let dir = backup_dir();
-    fs::create_dir_all(&dir)?;
-    let dst = backup_path(p);
+fn ensure_backup_in(dir: &Path, p: &Path) -> io::Result<PathBuf> {
+    fs::create_dir_all(dir)?;
+    let dst = backup_path_in(dir, p);
     if !dst.exists() {
         fs::copy(p, &dst)?;
     }
@@ -433,7 +433,7 @@ fn is_busy_err(e: &io::Error) -> bool {
 
 fn write_atomic(p: &Path, data: &[u8]) -> io::Result<()> {
     let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("file");
-    let tmp = p.with_file_name(format!("{name}.ag-unblock.tmp"));
+    let tmp = p.with_file_name(format!("{name}.ag-unlocker.tmp"));
     let perms = fs::metadata(p).map(|m| m.permissions()).ok();
     fs::write(&tmp, data)?;
     if let Some(perm) = perms {
@@ -496,7 +496,7 @@ fn codesign_adhoc(p: &Path) -> Result<(), String> {
     }
 }
 
-fn patch_binary(p: &Path) -> String {
+fn patch_binary_in(p: &Path, backup_root: &Path, _run_codesign: bool) -> String {
     if !p.exists() {
         return "нет файла".into();
     }
@@ -512,7 +512,7 @@ fn patch_binary(p: &Path) -> String {
     if n_old == 0 {
         return "литерал не найден - нечего патчить".into();
     }
-    if let Err(e) = ensure_backup(p) {
+    if let Err(e) = ensure_backup_in(backup_root, p) {
         return format!("ошибка бэкапа: {e}");
     }
     let patched = replace_subslice(&mut data, OLD, NEW);
@@ -520,9 +520,13 @@ fn patch_binary(p: &Path) -> String {
         Ok(()) => {
             #[cfg(target_os = "macos")]
             {
-                match codesign_adhoc(p) {
-                    Ok(()) => format!("пропатчено вхождений: {patched} (codesign OK)"),
-                    Err(e) => format!("пропатчено вхождений: {patched}, ОШИБКА codesign: {e}"),
+                if _run_codesign {
+                    match codesign_adhoc(p) {
+                        Ok(()) => format!("пропатчено вхождений: {patched} (codesign OK)"),
+                        Err(e) => format!("пропатчено вхождений: {patched}, ОШИБКА codesign: {e}"),
+                    }
+                } else {
+                    format!("пропатчено вхождений: {patched}")
                 }
             }
             #[cfg(not(target_os = "macos"))]
@@ -535,8 +539,12 @@ fn patch_binary(p: &Path) -> String {
     }
 }
 
-fn revert_file(p: &Path, label: &str) -> String {
-    let b = backup_path(p);
+fn patch_binary(p: &Path) -> String {
+    patch_binary_in(p, &backup_dir(), true)
+}
+
+fn revert_file_in(p: &Path, label: &str, backup_root: &Path) -> String {
+    let b = backup_path_in(backup_root, p);
     if !b.exists() {
         return "бэкапа нет".into();
     }
@@ -551,6 +559,10 @@ fn revert_file(p: &Path, label: &str) -> String {
     }
 }
 
+fn revert_file(p: &Path, label: &str) -> String {
+    revert_file_in(p, label, &backup_dir())
+}
+
 // --- JS-патч IDE -----------------------------------------------------------
 
 fn brace_balance(span: &[u8]) -> isize {
@@ -559,7 +571,11 @@ fn brace_balance(span: &[u8]) -> isize {
     open - close
 }
 
-fn patch_js(p: &Path, skip_node: bool) -> String {
+fn is_js_patched(data: &[u8]) -> bool {
+    count_subslice(data, JS_PATCH_MARKER) > 0 || count_subslice(data, JS_LEGACY_MARKER) > 0
+}
+
+fn patch_js_in(p: &Path, skip_node: bool, backup_root: &Path) -> String {
     if !p.exists() {
         return "нет файла".into();
     }
@@ -569,7 +585,7 @@ fn patch_js(p: &Path, skip_node: bool) -> String {
     };
     let re = js_regex();
     let Some(caps) = re.captures(&data) else {
-        if count_subslice(&data, b"__res") > 0 {
+        if is_js_patched(&data) {
             return "уже пропатчен".into();
         }
         return "сигнатура не найдена".into();
@@ -583,7 +599,7 @@ fn patch_js(p: &Path, skip_node: bool) -> String {
     let (var_i, var_func, var_f, var_h) = (g(8), g(9), g(10), g(11));
 
     let payload = format!(
-        "async {fname}({var_t}){{\
+        "async {fname}({var_t}){{/*ag-unlocker-patched*/\
             this.{actor}.send({{type:{var_t}.isGcpTos?\"GCP_SIGN_IN\":\"SIGN_IN\"}});\
             this.{ccs}.resetIsTierGCPTos();\
             try{{\
@@ -613,7 +629,7 @@ fn patch_js(p: &Path, skip_node: bool) -> String {
 
     if !skip_node {
         let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("main");
-        let tmp = p.with_file_name(format!("{stem}.ag-unblock-check.js"));
+        let tmp = p.with_file_name(format!("{stem}.ag-unlocker-check.js"));
         if let Err(e) = fs::write(&tmp, &patched) {
             return format!("ошибка записи temp-файла: {e}");
         }
@@ -631,7 +647,7 @@ fn patch_js(p: &Path, skip_node: bool) -> String {
         }
     }
 
-    if let Err(e) = ensure_backup(p) {
+    if let Err(e) = ensure_backup_in(backup_root, p) {
         return format!("ошибка бэкапа: {e}");
     }
     match write_atomic(p, &patched) {
@@ -639,6 +655,10 @@ fn patch_js(p: &Path, skip_node: bool) -> String {
         Err(e) if is_busy_err(&e) => "ОШИБКА: файл занят (закройте Antigravity IDE)".into(),
         Err(e) => format!("ошибка записи: {e}"),
     }
+}
+
+fn patch_js(p: &Path, skip_node: bool) -> String {
+    patch_js_in(p, skip_node, &backup_dir())
 }
 
 // --- сеть (системный DNS + rustls + HTTP-проба) ----------------------------
@@ -834,7 +854,7 @@ fn probe_gate(host: &str, ip: Ipv4Addr, cfg: Arc<ClientConfig>) -> Result<String
 // --- команды ---------------------------------------------------------------
 
 fn cmd_status(extra: &[PathBuf]) -> ExitCode {
-    println!("=== Клиентский гейт: патч ineligible -> inexeligible ===");
+    println!("=== Клиентский гейт: патч ineligible -> inexigible ===");
     for p in find_bin_targets(extra) {
         println!("  {}", p.display());
         if !p.exists() {
@@ -846,7 +866,7 @@ fn cmd_status(extra: &[PathBuf]) -> ExitCode {
                 let n_old = count_subslice(&d, OLD);
                 let n_new = count_subslice(&d, NEW);
                 let st = if n_new > 0 && n_old == 0 { "ПРОПАТЧЕН" } else { "НЕ ПРОПАТЧЕН" };
-                println!("      ineligible={n_old}  inexeligible={n_new}  -> {st}");
+                println!("      ineligible={n_old}  inexigible={n_new}  -> {st}");
             }
             Err(e) => println!("      ошибка чтения: {e}"),
         }
@@ -862,7 +882,7 @@ fn cmd_status(extra: &[PathBuf]) -> ExitCode {
         }
         match fs::read(&p) {
             Ok(d) => {
-                let patched = !re.is_match(&d) && count_subslice(&d, b"__res") > 0;
+                let patched = !re.is_match(&d) && is_js_patched(&d);
                 println!("      -> {}", if patched { "ПРОПАТЧЕН" } else { "НЕ ПРОПАТЧЕН" });
             }
             Err(e) => println!("      ошибка чтения: {e}"),
@@ -1008,34 +1028,19 @@ fn enable_utf8_console() {
 #[cfg(not(windows))]
 fn enable_utf8_console() {}
 
-fn open_url(url: &str) {
-    println!("Чат поддержки: {url}");
-    #[cfg(windows)]
-    let res = Command::new("cmd").args(["/C", "start", "", url]).spawn();
-    #[cfg(target_os = "macos")]
-    let res = Command::new("open").arg(url).spawn();
-    #[cfg(all(not(windows), not(target_os = "macos")))]
-    let res = Command::new("xdg-open").arg(url).spawn();
-    if let Err(e) = res {
-        println!("Не удалось открыть браузер автоматически ({e}). Скопируйте ссылку выше вручную.");
-    }
-}
-
 fn run_menu() -> ExitCode {
     let stdin = io::stdin();
     let mut line = String::new();
     loop {
-        println!("\n=== ag-unblock ===");
-        println!("Чат поддержки: {SUPPORT_URL}");
+        println!("\n=== ag-unlocker ===");
         println!("  1. Статус (файлы и DNS)");
         println!("  2. Применить патч (apply)");
         println!("  3. Применить патч без проверки Node.js (apply --no-node)");
         println!("  4. Откатить патч (revert)");
         println!("  5. Проверить сеть и сертификаты (verify)");
-        println!("  6. Открыть чат поддержки (Telegram)");
-        println!("  7. Добавить папку/файл вручную");
+        println!("  6. Добавить папку/файл вручную");
         println!("  0. Выход");
-        print!("\nВыберите действие [0-7]: ");
+        print!("\nВыберите действие [0-6]: ");
         let _ = io::stdout().flush();
 
         line.clear();
@@ -1052,8 +1057,7 @@ fn run_menu() -> ExitCode {
             "3" => { let _ = cmd_apply(true, &[]); }
             "4" => { let _ = cmd_revert(&[]); }
             "5" => { let _ = cmd_verify(); }
-            "6" => { open_url(SUPPORT_URL); }
-            "7" => {
+            "6" => {
                 print!("Введите путь к папке установки или файлу: ");
                 let _ = io::stdout().flush();
                 let mut raw = String::new();
@@ -1063,7 +1067,7 @@ fn run_menu() -> ExitCode {
             }
             "0" | "q" | "exit" => break,
             _ => {
-                println!("Неизвестный пункт. Введите цифру от 0 до 7.");
+                println!("Неизвестный пункт. Введите цифру от 0 до 6.");
                 continue;
             }
         }
@@ -1106,13 +1110,208 @@ fn main() -> ExitCode {
             println!("{}", save_custom_path(&args[1]));
             ExitCode::SUCCESS
         }
-        Some("support") => {
-            open_url(SUPPORT_URL);
-            ExitCode::SUCCESS
-        }
         _ => {
-            eprintln!("Использование: ag-unblock [status | apply [--no-node] | revert | verify | add-path <путь> | support] [--path <путь>]");
+            eprintln!("Использование: ag-unlocker [status | apply [--no-node] | revert | verify | add-path <путь>] [--path <путь>]");
             ExitCode::from(2)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static TEST_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    struct TempDir {
+        path: PathBuf,
+    }
+
+    impl TempDir {
+        fn new(label: &str) -> Self {
+            let n = TEST_COUNTER.fetch_add(1, Ordering::Relaxed);
+            let path = env::temp_dir().join(format!(
+                "ag-unlocker-test-{label}-{}-{n}",
+                std::process::id()
+            ));
+            let _ = fs::remove_dir_all(&path);
+            fs::create_dir_all(&path).expect("create temp dir");
+            Self { path }
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+
+    fn sample_main_js() -> String {
+        concat!(
+            "class Auth{",
+            "async handleAuth(t){",
+            "if(this.actor.send({type:t.isGcpTos?\"GCP_SIGN_IN\":\"SIGN_IN\"}),",
+            "this.ccs.resetIsTierGCPTos(),",
+            "this.env.isGoogleInternal){try{",
+            "await this.ccs2.loadCodeAssist(t);",
+            "const{settings:s,userTier:u}=await this.refreshUserStatus(t),",
+            "i=buildState(t);",
+            "this.store.pushUpdate(i),",
+            "this.actor.send({type:\"AUTH_SUCCESS\",tokenInfo:t}),",
+            "this.onAuth.fire({settings:s,userTier:u})}",
+            "catch(e){console.error(e)}return}",
+            "return null;}}"
+        )
+        .to_string()
+    }
+
+    #[test]
+    fn test_sha1_hex12_known_vectors() {
+        assert_eq!(sha1_hex12(b""), "da39a3ee5e6b");
+        assert_eq!(sha1_hex12(b"abc"), "a9993e364706");
+        assert_eq!(sha1_hex12(b"ag-unlocker"), sha1_hex12(b"ag-unlocker"));
+        assert_ne!(sha1_hex12(b"path/a"), sha1_hex12(b"path/b"));
+    }
+
+    #[test]
+    fn test_count_and_replace_subslice() {
+        let mut buf = b"abc ineligible mid ineligible end".to_vec();
+        let orig_len = buf.len();
+        assert_eq!(count_subslice(&buf, OLD), 2);
+        assert_eq!(count_subslice(&buf, NEW), 0);
+
+        let replaced = replace_subslice(&mut buf, OLD, NEW);
+        assert_eq!(replaced, 2);
+        assert_eq!(buf.len(), orig_len);
+        assert_eq!(count_subslice(&buf, OLD), 0);
+        assert_eq!(count_subslice(&buf, NEW), 2);
+        assert_eq!(&buf, b"abc inexigible mid inexigible end");
+    }
+
+    #[test]
+    fn test_brace_balance() {
+        assert_eq!(brace_balance(b"function f(){return {a:1};}"), 0);
+        assert_eq!(brace_balance(b"async f(t){try{}catch(e){return}"), 1);
+        assert_eq!(brace_balance(b"a}b"), -1);
+    }
+
+    #[test]
+    fn test_patch_binary_idempotent_and_revert() {
+        let tmp = TempDir::new("bin");
+        let bin = tmp.path.join("language_server");
+        let backup = tmp.path.join("backup");
+        let original = b"\x00\x01status=ineligible\x00reason=ineligible\xff".to_vec();
+        fs::write(&bin, &original).unwrap();
+
+        let res1 = patch_binary_in(&bin, &backup, false);
+        assert!(res1.contains("пропатчено вхождений: 2"), "got: {res1}");
+        let after = fs::read(&bin).unwrap();
+        assert_eq!(after.len(), original.len());
+        assert_eq!(count_subslice(&after, OLD), 0);
+        assert_eq!(count_subslice(&after, NEW), 2);
+        assert!(backup_path_in(&backup, &bin).is_file());
+
+        let res2 = patch_binary_in(&bin, &backup, false);
+        assert!(res2.contains("уже пропатчен (2 вхожд.)"), "got: {res2}");
+
+        let rev = revert_file_in(&bin, "Antigravity", &backup);
+        assert_eq!(rev, "откачено");
+        assert_eq!(fs::read(&bin).unwrap(), original);
+    }
+
+    #[test]
+    fn test_patch_js_marker_no_false_positive_and_revert() {
+        let tmp = TempDir::new("js");
+        let backup = tmp.path.join("backup");
+
+        // Посторонний __res не должен считаться признаком патча
+        let unrelated = tmp.path.join("unrelated.js");
+        fs::write(&unrelated, b"const __res = 42; console.log(__res);").unwrap();
+        assert!(!is_js_patched(&fs::read(&unrelated).unwrap()));
+        assert_eq!(patch_js_in(&unrelated, true, &backup), "сигнатура не найдена");
+
+        // Старый патч от ag-unblock должен распознаваться для обратной совместимости
+        let legacy = b"async f(t){let __res={settings:{},userTier:{id:\"pro\",description:\"Pro\"}};}";
+        assert!(is_js_patched(legacy));
+
+        // Полный цикл патча и отката реалистичного main.js
+        let main_js = tmp.path.join("main.js");
+        let original = sample_main_js();
+        fs::write(&main_js, &original).unwrap();
+
+        let res1 = patch_js_in(&main_js, false, &backup);
+        assert_eq!(res1, "пропатчено: auth-flow");
+
+        let patched = fs::read(&main_js).unwrap();
+        assert!(count_subslice(&patched, JS_PATCH_MARKER) == 1);
+        assert!(is_js_patched(&patched));
+        assert!(!js_regex().is_match(&patched));
+
+        let res2 = patch_js_in(&main_js, true, &backup);
+        assert_eq!(res2, "уже пропатчен");
+
+        let rev = revert_file_in(&main_js, "Antigravity IDE", &backup);
+        assert_eq!(rev, "откачено");
+        assert_eq!(fs::read_to_string(&main_js).unwrap(), original);
+    }
+
+    #[test]
+    fn test_clean_path_dedup_and_parse_extra_paths() {
+        assert_eq!(clean_path("  \"/tmp/a\"  "), PathBuf::from("/tmp/a"));
+        assert_eq!(clean_path("'/tmp/b'"), PathBuf::from("/tmp/b"));
+        assert_eq!(clean_path("~/foo"), home_dir().join("foo"));
+
+        let deduped = dedup_paths(vec![
+            PathBuf::from("/a/b"),
+            PathBuf::from("/a/c"),
+            PathBuf::from("/a/b"),
+        ]);
+        assert_eq!(deduped, vec![PathBuf::from("/a/b"), PathBuf::from("/a/c")]);
+
+        let args = vec![
+            "--no-node".into(),
+            "--path".into(),
+            "\"/opt/ag\"".into(),
+            "--path".into(),
+            "/opt/ide".into(),
+        ];
+        assert_eq!(
+            parse_extra_paths(&args),
+            vec![PathBuf::from("/opt/ag"), PathBuf::from("/opt/ide")]
+        );
+    }
+
+    #[test]
+    fn test_network_classification_helpers() {
+        assert!(is_direct_google_ip(Ipv4Addr::new(142, 250, 74, 10)));
+        assert!(is_direct_google_ip(Ipv4Addr::new(172, 217, 16, 14)));
+        assert!(!is_direct_google_ip(Ipv4Addr::new(1, 1, 1, 1)));
+
+        assert!(is_blocked_country("RU"));
+        assert!(is_blocked_country("  russia "));
+        assert!(is_blocked_country("by"));
+        assert!(!is_blocked_country("NL"));
+        assert!(!is_blocked_country("US"));
+    }
+
+    #[test]
+    fn test_expand_custom_path_finds_binary_and_main_js() {
+        let tmp = TempDir::new("expand");
+        let bin_dir = tmp.path.join("Contents/Resources/bin");
+        let js_dir = tmp.path.join("Contents/Resources/app/out");
+        fs::create_dir_all(&bin_dir).unwrap();
+        fs::create_dir_all(&js_dir).unwrap();
+
+        let bin_name = if cfg!(windows) { "language_server.exe" } else { "language_server" };
+        let bin_file = bin_dir.join(bin_name);
+        let js_file = js_dir.join("main.js");
+        fs::write(&bin_file, b"bin").unwrap();
+        fs::write(&js_file, b"js").unwrap();
+        fs::write(bin_dir.join("language_server.json"), b"{}").unwrap();
+
+        let (bins, jss) = expand_custom_path(&tmp.path);
+        assert_eq!(bins, vec![bin_file]);
+        assert_eq!(jss, vec![js_file]);
     }
 }

@@ -1,6 +1,6 @@
-# ag-unblock-rs
+# ag-unlocker
 
-Компактная Rust-версия утилиты для снятия клиентской региональной блокировки Google Antigravity (2.0 Desktop, IDE, CLI) на Linux, Windows и macOS (Apple Silicon `arm64` и Intel `x64`).
+Компактная Rust-утилита для снятия клиентской региональной блокировки Google Antigravity (2.0 Desktop, IDE, CLI) на Linux, Windows и macOS (Apple Silicon `arm64` и Intel `x64`).
 
 Без локального прокси и без изменения системного DNS — сетевой уровень (DNS-подмена или системный VPN) настраивается отдельно на стороне ОС, а утилита патчит клиентский гейт и проверяет прохождение трафика до gate-хостов.
 
@@ -14,31 +14,27 @@
 
 ## Использование
 
-Запуск без аргументов (или двойным кликом по `ag-unblock.exe` на Windows) открывает интерактивное меню в консоли:
+Запуск без аргументов (или двойным кликом по `ag-unlocker.exe` на Windows) открывает интерактивное меню в консоли:
 
 ```text
-=== ag-unblock ===
-Чат поддержки: https://t.me/+_jsj3pvTqwc4Yzg6
+=== ag-unlocker ===
   1. Статус (файлы и DNS)
   2. Применить патч (apply)
   3. Применить патч без проверки Node.js (apply --no-node)
   4. Откатить патч (revert)
   5. Проверить сеть и сертификаты (verify)
-  6. Открыть чат поддержки (Telegram)
-  7. Добавить папку/файл вручную
+  6. Добавить папку/файл вручную
   0. Выход
 ```
-
-Чат поддержки (Telegram): https://t.me/+_jsj3pvTqwc4Yzg6
 
 Также поддерживается прямой CLI-режим:
 
 ```bash
-ag-unblock status                    # состояние целей и DNS
-ag-unblock apply [--no-node]         # наложить патчи (с сохранением оригиналов в backup/)
-ag-unblock revert                    # откатить все файлы из backup/
-ag-unblock verify                    # проверка DNS, TLS, IPv4/IPv6, геолокации Google и 401
-ag-unblock add-path "/путь/к/папке"  # сохранить кастомную папку/файл в paths.txt
+ag-unlocker status                    # состояние целей и DNS
+ag-unlocker apply [--no-node]         # наложить патчи (с сохранением оригиналов в backup/)
+ag-unlocker revert                    # откатить все файлы из backup/
+ag-unlocker verify                    # проверка DNS, TLS, IPv4/IPv6, геолокации Google и 401
+ag-unlocker add-path "/путь/к/папке"  # сохранить кастомную папку/файл в paths.txt
 ```
 
 К `status`, `apply` и `revert` можно также передавать `--path "<путь>"` разово.
@@ -47,22 +43,21 @@ ag-unblock add-path "/путь/к/папке"  # сохранить кастом
 
 ### macOS (Apple Silicon и Intel)
 
-Скачайте архив под вашу архитектуру (`ag-unblock-macos-arm64.tar.gz` для M1–M4 или `ag-unblock-macos-x64.tar.gz` для Intel) из [Releases](../../releases), распакуйте и запустите в Терминале:
+Скачайте архив под вашу архитектуру (`ag-unlocker-macos-arm64.tar.gz` для M1–M4 или `ag-unlocker-macos-x64.tar.gz` для Intel) из [Releases](../../releases), распакуйте и запустите в Терминале:
 
 ```bash
-tar -xzf ag-unblock-macos-arm64.tar.gz
-xattr -dr com.apple.quarantine ./ag-unblock 2>/dev/null
-chmod +x ./ag-unblock
-./ag-unblock
+tar -xzf ag-unlocker-macos-arm64.tar.gz
+xattr -dr com.apple.quarantine ./ag-unlocker 2>/dev/null
+chmod +x ./ag-unlocker
+./ag-unlocker
 ```
 
-*(Если для записи в `/Applications/Antigravity.app` или `/Applications/Antigravity IDE.app` не хватает прав, запустите через `sudo ./ag-unblock`.)*
+*(Если для записи в `/Applications/Antigravity.app` или `/Applications/Antigravity IDE.app` не хватает прав, запустите через `sudo ./ag-unlocker`.)*
 
-## Сборка
-
-### Linux
+## Сборка и тесты
 
 ```bash
+cargo test
 cargo build --release
 ```
 
@@ -76,8 +71,8 @@ $env:AR = 'C:\w64devkit\bin\ar.exe'
 cargo build --release
 ```
 
-Готовые бинарники под Linux x64, Windows x64 и macOS (Apple Silicon `arm64` / Intel `x64`) доступны в [Releases](../../releases).
+Готовые бинарники под Linux x64, Windows x64 и macOS (Apple Silicon `arm64` / Intel `x64`) собираются через GitHub Actions и публикуются в [Releases](../../releases).
 
-## Контрибьюторы
+## Лицензия
 
-- **Google Gemini** — кроссплатформенный порт на Rust, сборка под Linux/Windows/macOS и отладка.
+MIT (основано на `kilobyt1/ag-unblock-rs`, см. [LICENSE](LICENSE)).
