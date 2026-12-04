@@ -3,6 +3,8 @@ name: Build Release Binaries
 on:
   workflow_dispatch:
   push:
+    branches:
+      - main
     tags:
       - "v*"
 
@@ -13,67 +15,73 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Run clippy
+        run: cargo clippy --all-targets -- -D warnings
 
       - name: Run unit tests
         run: cargo test
 
   build:
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
     needs: test
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: macos-latest
-            target: aarch64-apple-darwin
-            artifact: ag-unlocker-macos-arm64.tar.gz
-            bin: ag-unlocker
-            archive: true
-          - os: macos-latest
-            target: x86_64-apple-darwin
-            artifact: ag-unlocker-macos-x64.tar.gz
-            bin: ag-unlocker
-            archive: true
-          - os: ubuntu-latest
-            target: x86_64-unknown-linux-gnu
-            artifact: ag-unlocker-linux-x64
-            bin: ag-unlocker
-            archive: false
-          - os: windows-latest
-            target: x86_64-pc-windows-msvc
-            artifact: ag-unlocker-windows-x64.exe
-            bin: ag-unlocker.exe
-            archive: false
+          - name: macos
+            os: macos-latest
+            targets: aarch64-apple-darwin, x86_64-apple-darwin
+          - name: linux
+            os: ubuntu-latest
+            targets: x86_64-unknown-linux-gnu
+          - name: windows
+            os: windows-latest
+            targets: x86_64-pc-windows-msvc
 
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: ${{ matrix.targets }}
 
-      - name: Build release binary
+      - name: Build release binaries
         shell: bash
         env:
           RUSTFLAGS: "--remap-path-prefix=${{ github.workspace }}=/src --remap-path-prefix=${{ env.HOME }}=/home"
         run: |
-          cargo build --release --target ${{ matrix.target }}
-          if [ "${{ matrix.archive }}" = "true" ]; then
-            tar -czf "${{ matrix.artifact }}" -C "target/${{ matrix.target }}/release" "${{ matrix.bin }}"
-          else
-            cp "target/${{ matrix.target }}/release/${{ matrix.bin }}" "${{ matrix.artifact }}"
-          fi
+          mkdir -p dist
+          case "${{ matrix.name }}" in
+            macos)
+              cargo build --release --target aarch64-apple-darwin
+              tar -czf "dist/ag-unlocker-macos-arm64.tar.gz" -C "target/aarch64-apple-darwin/release" "ag-unlocker"
+              cargo build --release --target x86_64-apple-darwin
+              tar -czf "dist/ag-unlocker-macos-x64.tar.gz" -C "target/x86_64-apple-darwin/release" "ag-unlocker"
+              ;;
+            linux)
+              cargo build --release --target x86_64-unknown-linux-gnu
+              cp "target/x86_64-unknown-linux-gnu/release/ag-unlocker" "dist/ag-unlocker-linux-x64"
+              ;;
+            windows)
+              cargo build --release --target x86_64-pc-windows-msvc
+              cp "target/x86_64-pc-windows-msvc/release/ag-unlocker.exe" "dist/ag-unlocker-windows-x64.exe"
+              ;;
+          esac
 
-      - name: Upload artifact
-        uses: actions/upload-artifact@v4
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v7
         with:
-          name: ${{ matrix.artifact }}
-          path: ${{ matrix.artifact }}
+          name: dist-${{ matrix.name }}
+          path: dist/*
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
@@ -81,7 +89,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Download all artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true

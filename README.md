@@ -9,8 +9,9 @@
 - Единый бинарь без внешних зависимостей (на Windows требуются только штатные системные DLL).
 - **Клиентский патч бинарей**: переименование литерала `ineligible` → `inexigible` (10 байт → 10 байт, смещения и размер файла сохраняются) в `language_server` / `language_server*.exe` и `agy` / `agy.exe`. На macOS после патча автоматически выполняется ad-hoc переподпись (`codesign --force --sign -`).
 - **Патч IDE (`main.js`)**: переписывает обработчик входа до `AUTH_SUCCESS` с `userTier: pro`, проверяет баланс `{}` и синтаксис через `node --check` (при отсутствии Node.js на Windows есть флаг `--no-node`).
-- **Бэкапы и атомарный откат**: сохраняет оригиналы в `backup/` рядом с бинарником (`<файл>.<sha1 пути[:12]>`), перезапись через временный файл (`write_atomic`).
-- **Проверка сети (`verify`)**: системный DNS + TLS-проверка через `rustls` / `webpki-roots` / `x509-parser` + пробный запрос `POST /v1internal:loadCodeAssist` (ожидается HTTP 401 `UNAUTHENTICATED`).
+- **Бэкапы и атомарный откат**: сохраняет оригиналы в системной папке данных (`~/Library/Application Support/ag-unlocker/backup` на macOS, `%LOCALAPPDATA%\ag-unlocker\backup` на Windows, `~/.local/share/ag-unlocker/backup` на Linux; при откате также подхватывает старую `backup/` рядом с бинарём), обновляет бэкап свежим оригиналом после автообновлений Antigravity, перезаписывает файлы атомарно (`write_atomic`).
+- **Проверка процессов и `PATH`**: ищет `agy` в `PATH` на всех ОС и предупреждает, если Antigravity / `language_server` / `agy` сейчас запущены.
+- **Параллельная проверка сети (`verify`)**: системный DNS + TLS-проверка через `rustls` / `webpki-roots` / `x509-parser` + проверка IPv4/IPv6 и геолокации Google + пробный запрос `POST /v1internal:loadCodeAssist` (ожидается HTTP 401 `UNAUTHENTICATED`) выполняются параллельно.
 
 ## Использование
 
