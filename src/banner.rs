@@ -1,10 +1,10 @@
-use std::f32::consts::TAU;
+use std::f32::consts::{FRAC_PI_2, TAU};
 
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 
-pub const GALAXY_WIDTH: usize = 22;
-pub const GALAXY_HEIGHT: usize = 14;
+pub const GALAXY_WIDTH: usize = 30;
+pub const GALAXY_HEIGHT: usize = 16;
 pub const MARK_HEIGHT: usize = GALAXY_HEIGHT.div_ceil(2);
 
 pub const SPACE_BG: Color = Color::Rgb(11, 14, 20);
@@ -16,22 +16,12 @@ pub const SUBTITLE_MUTED: Color = Color::Rgb(148, 160, 184);
 // Фирменная многоцветная палитра Antigravity / Gemini
 const PALETTE: [(u8, u8, u8); 7] = [
     (255, 148, 48),  // тёплый оранжевый
-    (255, 86, 128),  // кораллово-розовый
+    (255, 82, 132),  // кораллово-розовый
     (178, 92, 255),  // фиолетовый Gemini
-    (58, 128, 255),  // насыщенный синий
-    (56, 210, 245),  // звёздный голубой
+    (66, 133, 255),  // синий Google
+    (48, 212, 248),  // звёздный голубой
     (74, 222, 128),  // мятно-зелёный
     (250, 204, 21),  // золотой
-];
-
-// Мерцающие одиночные звёзды по краям галактики: (col, row, phase)
-const STARS: [(usize, usize, f32); 6] = [
-    (1, 1, 0.0),
-    (20, 1, 1.7),
-    (1, 12, 3.1),
-    (20, 12, 4.6),
-    (0, 6, 2.3),
-    (21, 7, 5.4),
 ];
 
 fn lerp_u8(a: u8, b: u8, t: f32) -> u8 {
@@ -52,44 +42,71 @@ fn sample_palette(t: f32) -> (u8, u8, u8) {
     lerp_rgb(PALETTE[i], PALETTE[j], scaled - scaled.floor())
 }
 
-/// Вычисляет цвет логического пикселя `(col, row)` вращающейся 3-рукавной спиральной галактики.
+/// Вычисляет цвет логического пикселя `(col, row)` детализированной 4-рукавной
+/// (2 главных + 2 вторичных рукава) наклонной спиральной галактики с плавным медленным вращением.
 pub fn galaxy_pixel(col: usize, row: usize, tick: usize) -> Option<Color> {
     let cx = (GALAXY_WIDTH - 1) as f32 / 2.0;
     let cy = (GALAXY_HEIGHT - 1) as f32 / 2.0;
-    let dx = (col as f32 - cx) / 8.8;
-    let dy = (row as f32 - cy) / 6.3;
-    let r = dx.hypot(dy);
-    let rot = (tick as f32) * 0.18;
 
-    if r <= 1.08 {
-        let raw_ang = dy.atan2(dx);
-        let ang = raw_ang - rot;
-        let swirl = ang - r * 3.8;
-        let arm = 0.5 + 0.5 * (3.0 * swirl).cos();
-        let arm_sharp = arm.powf(2.2);
-        let disk = (-r * r * 3.0).exp();
-        let radial_fade = (1.0 - ((r - 0.68) / 0.40).max(0.0)).max(0.0);
-        let intensity = disk * 0.62 + arm_sharp * 0.85 * radial_fade;
-        let core = (-r * r * 18.0).exp();
+    // Учитываем физические пропорции полублока `▀`/`▄` (~10×9) и лёгкий 3D-наклон диска
+    let ux = col as f32 - cx;
+    let uy = (row as f32 - cy) * 0.90;
+    let tilt: f32 = -0.14;
+    let (st, ct) = tilt.sin_cos();
+    let rx = ux * ct - uy * st;
+    let ry = ux * st + uy * ct;
 
-        if intensity > 0.16 || core > 0.25 {
-            let hue_t = (raw_ang / TAU + 0.22 + r * 0.25 - rot * 0.06).rem_euclid(1.0);
-            let base = sample_palette(hue_t);
-            let lit = lerp_rgb(base, (255, 248, 232), (core * 0.92 + arm_sharp * disk * 0.28).min(1.0));
-            let alpha = (intensity * 1.15 + core).min(1.0);
-            let (cr, cg, cb) = lerp_rgb(SPACE_RGB, lit, alpha);
-            return Some(Color::Rgb(cr, cg, cb));
-        }
+    let gx = rx / 13.4;
+    let gy = ry / 7.2;
+    let r = gx.hypot(gy);
+    if r > 1.02 {
+        return None;
     }
 
-    for (sc, sr, ph) in STARS {
-        if col == sc && row == sr {
-            let tw = 0.25 + 0.70 * (0.5 + 0.5 * ((tick as f32) * 0.28 + ph).sin());
-            let (cr, cg, cb) = lerp_rgb(SPACE_RGB, (205, 222, 255), tw);
-            return Some(Color::Rgb(cr, cg, cb));
-        }
+    // Спокойное медленное вращение (~16.8 с на полный оборот при шаге 120 мс)
+    let rot = (tick as f32) * 0.045;
+    let ang = gy.atan2(gx) - rot;
+    let swirl = ang - 4.8 * r.powf(0.88);
+
+    // 2 плотных главных рукава, сужающихся к внешнему краю
+    let w1 = 0.5 + 0.5 * (2.0 * swirl).cos();
+    let p1 = 2.4 + r * 2.8;
+    let main_arm = w1.powf(p1);
+
+    // 2 тонких вторичных рукава внутри тёмных пылевых промежутков
+    let w2 = 0.5 + 0.5 * (2.0 * (swirl - FRAC_PI_2)).cos();
+    let sec_mask = (1.0 - (r - 0.55).abs() / 0.30).max(0.0);
+    let sec_arm = w2.powf(5.2) * 0.62 * sec_mask;
+
+    let core = (-r * r * 17.0).exp();
+    let env = if r < 0.72 { 1.0 } else { (1.0 - (r - 0.72) / 0.30).max(0.0) };
+    let val = core.max(main_arm.max(sec_arm) * env);
+
+    // Чёткий порог без размытой дымки между рукавами
+    if val < 0.31 {
+        return None;
     }
-    None
+
+    // Звёздные узлы вдоль рукавов, вращающиеся вместе с диском
+    let knot = 0.5 + 0.5 * (r * 24.0 + swirl * 3.0).sin();
+    let raw_ang = (row as f32 - cy).atan2((col as f32 - cx) * 0.55);
+    let hue_t = (raw_ang / TAU + 0.14 + r * 0.25 - rot * 0.03).rem_euclid(1.0);
+    let base = sample_palette(hue_t);
+
+    // Квантованная пиксель-арт градация: ядро → гребень рукава → тело → тёмная кромка
+    let (cr, cg, cb) = if core > 0.62 {
+        lerp_rgb(base, (255, 252, 240), 0.92)
+    } else if core > 0.34 {
+        lerp_rgb(base, (255, 242, 210), 0.52)
+    } else if val > 0.68 {
+        let boost = if knot > 0.72 { 0.40 } else { 0.14 };
+        lerp_rgb(base, (255, 252, 248), boost)
+    } else if val > 0.46 {
+        base
+    } else {
+        lerp_rgb(SPACE_RGB, base, 0.50)
+    };
+    Some(Color::Rgb(cr, cg, cb))
 }
 
 fn galaxy_row_spans(row_idx: usize, tick: usize) -> Vec<Span<'static>> {
@@ -112,8 +129,8 @@ fn galaxy_row_spans(row_idx: usize, tick: usize) -> Vec<Span<'static>> {
 }
 
 pub fn header_height(width: usize, allow_tall: bool) -> u16 {
-    if allow_tall && width >= 66 {
-        10
+    if allow_tall && width >= 74 {
+        11
     } else {
         2
     }
@@ -132,7 +149,7 @@ pub fn render_header(
     status_spans: Vec<Span<'static>>,
 ) -> Vec<Line<'static>> {
     let w = width.max(1);
-    if !allow_tall || w < 66 {
+    if !allow_tall || w < 74 {
         let mut spans = vec![
             Span::raw("  "),
             Span::styled("AG-Unlocker", Style::default().fg(TITLE_WHITE).add_modifier(Modifier::BOLD)),
@@ -142,14 +159,14 @@ pub fn render_header(
         return vec![Line::from(spans), thin_rule(w)];
     }
 
-    let mut lines = Vec::with_capacity(10);
+    let mut lines = Vec::with_capacity(11);
     lines.push(Line::from(""));
 
     for row_idx in 0..MARK_HEIGHT {
         let mut spans = vec![Span::raw("   ")];
         spans.extend(galaxy_row_spans(row_idx, tick));
         match row_idx {
-            1 => {
+            2 => {
                 spans.push(Span::raw("     "));
                 spans.push(Span::styled(
                     "AG-Unlocker",
@@ -160,14 +177,14 @@ pub fn render_header(
                     Style::default().fg(SUBTITLE_MUTED),
                 ));
             }
-            2 => {
+            3 => {
                 spans.push(Span::raw("     "));
                 spans.push(Span::styled(
                     "Снятие клиентской блокировки Google Antigravity",
                     Style::default().fg(SUBTITLE_MUTED),
                 ));
             }
-            4 => {
+            5 => {
                 spans.push(Span::raw("     "));
                 spans.extend(status_spans.clone());
             }
@@ -186,28 +203,34 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_galaxy_core_and_rotation() {
+    fn test_galaxy_core_rotation_and_clean_corners() {
         // Центр галактики всегда светится
         assert!(galaxy_pixel(GALAXY_WIDTH / 2, GALAXY_HEIGHT / 2, 0).is_some());
-        // Вращение меняет пиксели рукавов со временем
+        // В углах нет фоновых звёзд и артефактов
+        assert!(galaxy_pixel(0, 0, 0).is_none());
+        assert!(galaxy_pixel(GALAXY_WIDTH - 1, 0, 0).is_none());
+        assert!(galaxy_pixel(0, GALAXY_HEIGHT - 1, 0).is_none());
+        assert!(galaxy_pixel(GALAXY_WIDTH - 1, GALAXY_HEIGHT - 1, 0).is_none());
+
+        // Медленное вращение меняет пиксели рукавов со временем
         let frame0: Vec<_> = (0..GALAXY_HEIGHT)
             .flat_map(|r| (0..GALAXY_WIDTH).map(move |c| galaxy_pixel(c, r, 0)))
             .collect();
-        let frame8: Vec<_> = (0..GALAXY_HEIGHT)
-            .flat_map(|r| (0..GALAXY_WIDTH).map(move |c| galaxy_pixel(c, r, 8)))
+        let frame12: Vec<_> = (0..GALAXY_HEIGHT)
+            .flat_map(|r| (0..GALAXY_WIDTH).map(move |c| galaxy_pixel(c, r, 12)))
             .collect();
-        assert_ne!(frame0, frame8);
+        assert_ne!(frame0, frame12);
     }
 
     #[test]
     fn test_header_heights_and_render() {
-        assert_eq!(header_height(128, true), 10);
-        assert_eq!(header_height(66, true), 10);
+        assert_eq!(header_height(128, true), 11);
+        assert_eq!(header_height(74, true), 11);
         assert_eq!(header_height(50, true), 2);
         assert_eq!(header_height(128, false), 2);
 
         let lines = render_header(128, true, 0, "0.4.0", vec![Span::raw("Готов")]);
-        assert_eq!(lines.len(), 10);
+        assert_eq!(lines.len(), 11);
         let compact = render_header(50, true, 0, "0.4.0", vec![Span::raw("Готов")]);
         assert_eq!(compact.len(), 2);
     }
