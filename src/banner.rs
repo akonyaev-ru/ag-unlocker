@@ -1,38 +1,37 @@
+use std::f32::consts::TAU;
+
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 
-pub const LOGO_WIDTH: usize = 18;
-pub const LOGO_HEIGHT: usize = 12;
-pub const MARK_HEIGHT: usize = LOGO_HEIGHT.div_ceil(2);
+pub const GALAXY_WIDTH: usize = 22;
+pub const GALAXY_HEIGHT: usize = 14;
+pub const MARK_HEIGHT: usize = GALAXY_HEIGHT.div_ceil(2);
 
 pub const SPACE_BG: Color = Color::Rgb(11, 14, 20);
+const SPACE_RGB: (u8, u8, u8) = (11, 14, 20);
 pub const RULE_COLOR: Color = Color::Rgb(44, 50, 68);
 pub const TITLE_WHITE: Color = Color::Rgb(244, 247, 255);
 pub const SUBTITLE_MUTED: Color = Color::Rgb(148, 160, 184);
 
-/// Детализированный пиксель-арт логотип Antigravity (18×12 логических пикселей = 6 строк полублоками).
-pub const ANTIGRAVITY_LOGO: [&str; LOGO_HEIGHT] = [
-    "........##........",
-    "......######......",
-    ".....########.....",
-    "....##########....",
-    "...############...",
-    "..######..######..",
-    "..#####....#####..",
-    ".#####......#####.",
-    ".####........####.",
-    ".####........####.",
-    "####..........####",
-    "####..........####",
+// Фирменная многоцветная палитра Antigravity / Gemini
+const PALETTE: [(u8, u8, u8); 7] = [
+    (255, 148, 48),  // тёплый оранжевый
+    (255, 86, 128),  // кораллово-розовый
+    (178, 92, 255),  // фиолетовый Gemini
+    (58, 128, 255),  // насыщенный синий
+    (56, 210, 245),  // звёздный голубой
+    (74, 222, 128),  // мятно-зелёный
+    (250, 204, 21),  // золотой
 ];
 
-// 3×3 сетка фирменных цветов логотипа Antigravity (как на референсе:
-// верх — оранжево-коралловый, левое крыло — жёлто-зелёный -> бирюзово-голубой,
-// центр/правое крыло — кораллово-розовый -> фиолетовый -> насыщенный синий).
-const GRID_COLORS: [[(u8, u8, u8); 3]; 3] = [
-    [(250, 204, 21), (255, 138, 43), (255, 86, 102)],   // верх: жёлтый — оранжевый — коралл
-    [(74, 222, 128), (236, 72, 153), (168, 85, 247)],   // середина: зелёный — розовый — фиолетовый
-    [(96, 205, 250), (99, 102, 241), (45, 114, 246)],   // низ: голубой — индиго — синий
+// Мерцающие одиночные звёзды по краям галактики: (col, row, phase)
+const STARS: [(usize, usize, f32); 6] = [
+    (1, 1, 0.0),
+    (20, 1, 1.7),
+    (1, 12, 3.1),
+    (20, 12, 4.6),
+    (0, 6, 2.3),
+    (21, 7, 5.4),
 ];
 
 fn lerp_u8(a: u8, b: u8, t: f32) -> u8 {
@@ -40,68 +39,72 @@ fn lerp_u8(a: u8, b: u8, t: f32) -> u8 {
 }
 
 fn lerp_rgb(a: (u8, u8, u8), b: (u8, u8, u8), t: f32) -> (u8, u8, u8) {
+    let t = t.clamp(0.0, 1.0);
     (lerp_u8(a.0, b.0, t), lerp_u8(a.1, b.1, t), lerp_u8(a.2, b.2, t))
 }
 
-fn sample_row(row: &[(u8, u8, u8); 3], u: f32) -> (u8, u8, u8) {
-    let u = u.clamp(0.0, 1.0);
-    if u <= 0.5 {
-        lerp_rgb(row[0], row[1], u * 2.0)
-    } else {
-        lerp_rgb(row[1], row[2], (u - 0.5) * 2.0)
+fn sample_palette(t: f32) -> (u8, u8, u8) {
+    let wrapped = t.rem_euclid(1.0);
+    let n = PALETTE.len();
+    let scaled = wrapped * n as f32;
+    let i = (scaled.floor() as usize) % n;
+    let j = (i + 1) % n;
+    lerp_rgb(PALETTE[i], PALETTE[j], scaled - scaled.floor())
+}
+
+/// Вычисляет цвет логического пикселя `(col, row)` вращающейся 3-рукавной спиральной галактики.
+pub fn galaxy_pixel(col: usize, row: usize, tick: usize) -> Option<Color> {
+    let cx = (GALAXY_WIDTH - 1) as f32 / 2.0;
+    let cy = (GALAXY_HEIGHT - 1) as f32 / 2.0;
+    let dx = (col as f32 - cx) / 8.8;
+    let dy = (row as f32 - cy) / 6.3;
+    let r = dx.hypot(dy);
+    let rot = (tick as f32) * 0.18;
+
+    if r <= 1.08 {
+        let raw_ang = dy.atan2(dx);
+        let ang = raw_ang - rot;
+        let swirl = ang - r * 3.8;
+        let arm = 0.5 + 0.5 * (3.0 * swirl).cos();
+        let arm_sharp = arm.powf(2.2);
+        let disk = (-r * r * 3.0).exp();
+        let radial_fade = (1.0 - ((r - 0.68) / 0.40).max(0.0)).max(0.0);
+        let intensity = disk * 0.62 + arm_sharp * 0.85 * radial_fade;
+        let core = (-r * r * 18.0).exp();
+
+        if intensity > 0.16 || core > 0.25 {
+            let hue_t = (raw_ang / TAU + 0.22 + r * 0.25 - rot * 0.06).rem_euclid(1.0);
+            let base = sample_palette(hue_t);
+            let lit = lerp_rgb(base, (255, 248, 232), (core * 0.92 + arm_sharp * disk * 0.28).min(1.0));
+            let alpha = (intensity * 1.15 + core).min(1.0);
+            let (cr, cg, cb) = lerp_rgb(SPACE_RGB, lit, alpha);
+            return Some(Color::Rgb(cr, cg, cb));
+        }
     }
+
+    for (sc, sr, ph) in STARS {
+        if col == sc && row == sr {
+            let tw = 0.25 + 0.70 * (0.5 + 0.5 * ((tick as f32) * 0.28 + ph).sin());
+            let (cr, cg, cb) = lerp_rgb(SPACE_RGB, (205, 222, 255), tw);
+            return Some(Color::Rgb(cr, cg, cb));
+        }
+    }
+    None
 }
 
-/// Вычисляет цвет пикселя логотипа (col, row) с мягким живым световым переливом по фазе `tick`.
-pub fn logo_pixel_color(col: usize, row: usize, tick: usize) -> Color {
-    let u = (col as f32) / ((LOGO_WIDTH - 1) as f32);
-    let v = (row as f32) / ((LOGO_HEIGHT - 1) as f32);
-
-    let base = if v <= 0.5 {
-        let a = sample_row(&GRID_COLORS[0], u);
-        let b = sample_row(&GRID_COLORS[1], u);
-        lerp_rgb(a, b, v * 2.0)
-    } else {
-        let a = sample_row(&GRID_COLORS[1], u);
-        let b = sample_row(&GRID_COLORS[2], u);
-        lerp_rgb(a, b, (v - 0.5) * 2.0)
-    };
-
-    // Мягкая диагональная световая волна (живой отблеск только внутри логотипа)
-    let phase = (tick as f32) * 0.14;
-    let wave = ((u * 2.6 - v * 1.8 - phase).sin() * 0.5 + 0.5).powf(3.0);
-    let boost = wave * 0.24;
-    let r = lerp_u8(base.0, 255, boost);
-    let g = lerp_u8(base.1, 255, boost);
-    let b = lerp_u8(base.2, 255, boost);
-    Color::Rgb(r, g, b)
-}
-
-fn logo_row_spans(row_idx: usize, tick: usize) -> Vec<Span<'static>> {
+fn galaxy_row_spans(row_idx: usize, tick: usize) -> Vec<Span<'static>> {
     let top_row = row_idx * 2;
     let bot_row = row_idx * 2 + 1;
-    let top_bytes = ANTIGRAVITY_LOGO[top_row].as_bytes();
-    let bot_bytes = ANTIGRAVITY_LOGO[bot_row].as_bytes();
+    let mut spans = Vec::with_capacity(GALAXY_WIDTH);
 
-    let mut spans = Vec::with_capacity(LOGO_WIDTH);
-    for col in 0..LOGO_WIDTH {
-        let t_on = top_bytes[col] == b'#';
-        let b_on = bot_bytes[col] == b'#';
-        let span = match (t_on, b_on) {
-            (true, true) => {
-                let tc = logo_pixel_color(col, top_row, tick);
-                let bc = logo_pixel_color(col, bot_row, tick);
-                Span::styled("▀", Style::default().fg(tc).bg(bc))
-            }
-            (true, false) => {
-                let tc = logo_pixel_color(col, top_row, tick);
-                Span::styled("▀", Style::default().fg(tc).bg(SPACE_BG))
-            }
-            (false, true) => {
-                let bc = logo_pixel_color(col, bot_row, tick);
-                Span::styled("▄", Style::default().fg(bc).bg(SPACE_BG))
-            }
-            (false, false) => Span::styled(" ", Style::default().bg(SPACE_BG)),
+    for col in 0..GALAXY_WIDTH {
+        let top = galaxy_pixel(col, top_row, tick);
+        let bot = galaxy_pixel(col, bot_row, tick);
+        let span = match (top, bot) {
+            (Some(tc), Some(bc)) => Span::styled("▀", Style::default().fg(tc).bg(bc)),
+            (Some(tc), None) => Span::styled("▀", Style::default().fg(tc).bg(SPACE_BG)),
+            (None, Some(bc)) => Span::styled("▄", Style::default().fg(bc).bg(SPACE_BG)),
+            (None, None) => Span::styled(" ", Style::default().bg(SPACE_BG)),
         };
         spans.push(span);
     }
@@ -109,8 +112,8 @@ fn logo_row_spans(row_idx: usize, tick: usize) -> Vec<Span<'static>> {
 }
 
 pub fn header_height(width: usize, allow_tall: bool) -> u16 {
-    if allow_tall && width >= 62 {
-        9
+    if allow_tall && width >= 66 {
+        10
     } else {
         2
     }
@@ -120,7 +123,7 @@ pub fn thin_rule(width: usize) -> Line<'static> {
     Line::from(Span::styled("─".repeat(width.max(1)), Style::default().fg(RULE_COLOR)))
 }
 
-/// Чистая шапка в духе референса: пиксельный логотип Antigravity слева + обычный белый текст AG-Unlocker справа.
+/// Чистая шапка: вращающаяся пиксельная галактика слева + обычный белый заголовок `AG-Unlocker` справа.
 pub fn render_header(
     width: usize,
     allow_tall: bool,
@@ -129,7 +132,7 @@ pub fn render_header(
     status_spans: Vec<Span<'static>>,
 ) -> Vec<Line<'static>> {
     let w = width.max(1);
-    if !allow_tall || w < 62 {
+    if !allow_tall || w < 66 {
         let mut spans = vec![
             Span::raw("  "),
             Span::styled("AG-Unlocker", Style::default().fg(TITLE_WHITE).add_modifier(Modifier::BOLD)),
@@ -139,12 +142,12 @@ pub fn render_header(
         return vec![Line::from(spans), thin_rule(w)];
     }
 
-    let mut lines = Vec::with_capacity(9);
+    let mut lines = Vec::with_capacity(10);
     lines.push(Line::from(""));
 
     for row_idx in 0..MARK_HEIGHT {
         let mut spans = vec![Span::raw("   ")];
-        spans.extend(logo_row_spans(row_idx, tick));
+        spans.extend(galaxy_row_spans(row_idx, tick));
         match row_idx {
             1 => {
                 spans.push(Span::raw("     "));
@@ -183,22 +186,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_antigravity_logo_dimensions() {
-        assert_eq!(ANTIGRAVITY_LOGO.len(), LOGO_HEIGHT);
-        for row in ANTIGRAVITY_LOGO {
-            assert_eq!(row.len(), LOGO_WIDTH);
-        }
+    fn test_galaxy_core_and_rotation() {
+        // Центр галактики всегда светится
+        assert!(galaxy_pixel(GALAXY_WIDTH / 2, GALAXY_HEIGHT / 2, 0).is_some());
+        // Вращение меняет пиксели рукавов со временем
+        let frame0: Vec<_> = (0..GALAXY_HEIGHT)
+            .flat_map(|r| (0..GALAXY_WIDTH).map(move |c| galaxy_pixel(c, r, 0)))
+            .collect();
+        let frame8: Vec<_> = (0..GALAXY_HEIGHT)
+            .flat_map(|r| (0..GALAXY_WIDTH).map(move |c| galaxy_pixel(c, r, 8)))
+            .collect();
+        assert_ne!(frame0, frame8);
     }
 
     #[test]
     fn test_header_heights_and_render() {
-        assert_eq!(header_height(128, true), 9);
-        assert_eq!(header_height(62, true), 9);
+        assert_eq!(header_height(128, true), 10);
+        assert_eq!(header_height(66, true), 10);
         assert_eq!(header_height(50, true), 2);
         assert_eq!(header_height(128, false), 2);
 
         let lines = render_header(128, true, 0, "0.4.0", vec![Span::raw("Готов")]);
-        assert_eq!(lines.len(), 9);
+        assert_eq!(lines.len(), 10);
         let compact = render_header(50, true, 0, "0.4.0", vec![Span::raw("Готов")]);
         assert_eq!(compact.len(), 2);
     }

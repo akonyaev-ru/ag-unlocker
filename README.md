@@ -77,7 +77,7 @@ cargo build --release
 ## Структура проекта
 
 - `src/main.rs` — точка входа и прямой CLI-режим
-- `src/banner.rs` — пиксель-арт логотип Antigravity (`18×12`) и чистая шапка `AG-Unlocker`
+- `src/banner.rs` — вращающаяся пиксельная галактика (`22×14`) и чистая шапка `AG-Unlocker`
 - `src/tui.rs` — полноэкранный TUI на `ratatui` + `crossterm`
 - `src/patch.rs` — бинарный патч (`ineligible` → `inexigible` + `codesign`) и JS-патч `main.js`
 - `src/targets.rs` — поиск целей по ОС, `PATH`, `paths.txt` и проверка запущенных процессов
