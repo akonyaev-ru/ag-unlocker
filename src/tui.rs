@@ -595,7 +595,7 @@ fn draw(frame: &mut Frame, app: &mut App) {
     // 2. Тело: 2 спокойные панели рядом (или друг над другом на узком экране)
     let body_area = root[1];
     let (targets_area, side_area) = if wide {
-        let side_w = if area.width >= 120 { 46 } else { 40 };
+        let side_w = if area.width >= 120 { 50 } else { 42 };
         let cols = Layout::default()
             .direction(Direction::Horizontal)
             .constraints([Constraint::Min(30), Constraint::Length(side_w)])
