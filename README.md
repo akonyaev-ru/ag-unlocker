@@ -77,7 +77,8 @@ cargo build --release
 ## Структура проекта
 
 - `src/main.rs` — точка входа и прямой CLI-режим
-- `src/tui.rs` — полноэкранный TUI на `ratatui` + `crossterm`
+- `src/banner.rs` — анимированный пиксель-арт глаз, логотип `AG-UNLOCKER` и градиент Gemini
+- `src/tui.rs` — полноэкранный TUI на `ratatui` + `crossterm` в стиле Hunter CLI
 - `src/patch.rs` — бинарный патч (`ineligible` → `inexigible` + `codesign`) и JS-патч `main.js`
 - `src/targets.rs` — поиск целей по ОС, `PATH`, `paths.txt` и проверка запущенных процессов
 - `src/backup.rs` — SHA-1, системные папки данных и атомарные бэкапы

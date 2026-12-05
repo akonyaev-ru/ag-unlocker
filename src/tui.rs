@@ -9,11 +9,12 @@ use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{
-    Block, BorderType, Borders, Clear, List, ListItem, ListState, Paragraph, Wrap,
+    Block, BorderType, Borders, Cell, Clear, Padding, Paragraph, Row, Table, TableState, Wrap,
 };
 use ratatui::Frame;
 
 use crate::backup::{backup_dir, data_dir};
+use crate::banner::{gemini_color, header_height, render_header};
 use crate::net::{check_dns_all, run_verify, DnsEntry, VerifyReport};
 use crate::patch::{
     inspect_all_targets, patch_binary, patch_js, revert_file, TargetKind, TargetState, TargetStatus,
@@ -22,28 +23,19 @@ use crate::targets::{
     detect_running_targets, find_bin_targets, find_js_targets, save_custom_path, shorten_home,
 };
 
-const STAR_SPINNER: &[&str] = &["✦", "✧", "⋆", "✵", "✧", "✦", "·", "⋆"];
+const SPINNER: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
-// Космическая палитра Deep Space + Gemini Aurora / Starlight
+// Глубокий космический фон + акценты Gemini (структура и ритм как в Hunter CLI)
 const SPACE_BG: Color = Color::Rgb(9, 10, 16);
-const PANEL_BG: Color = Color::Rgb(13, 15, 24);
 const SELECT_BG: Color = Color::Rgb(24, 27, 46);
-const PILL_BG: Color = Color::Rgb(22, 25, 42);
-const BORDER_DIM: Color = Color::Rgb(54, 58, 84);
-const STAR_TEXT: Color = Color::Rgb(236, 240, 255);
-const STAR_MUTED: Color = Color::Rgb(130, 138, 168);
-const STAR_FAINT: Color = Color::Rgb(84, 90, 118);
-const STATUS_OK: Color = Color::Rgb(74, 222, 128);
-const STATUS_WARN: Color = Color::Rgb(251, 191, 36);
-const STATUS_ERR: Color = Color::Rgb(248, 113, 113);
-
-const GEMINI_STOPS: [(u8, u8, u8); 5] = [
-    (93, 169, 255),  // звёздный голубой
-    (124, 108, 255), // индиго Gemini
-    (184, 108, 255), // фиолетовая туманность
-    (238, 108, 184), // розовая звезда
-    (112, 206, 250), // голубой блеск
-];
+const FRAME: Color = Color::Rgb(54, 58, 86);
+const STAR_TEXT: Color = Color::Rgb(238, 241, 255);
+const STAR_MUTED: Color = Color::Rgb(132, 140, 170);
+const STAR_FAINT: Color = Color::Rgb(78, 84, 112);
+const STATUS_OK: Color = Color::Rgb(65, 217, 127);
+const STATUS_WARN: Color = Color::Rgb(255, 176, 32);
+const STATUS_ERR: Color = Color::Rgb(255, 92, 92);
+const COOL: Color = Color::Rgb(96, 213, 250);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -106,7 +98,7 @@ enum InputMode {
 
 struct App {
     targets: Vec<TargetStatus>,
-    list_state: ListState,
+    table_state: TableState,
     running: Vec<String>,
     dns: Vec<DnsEntry>,
     verify: Option<VerifyReport>,
@@ -120,40 +112,6 @@ struct App {
     loaded_once: bool,
 }
 
-/// Плавный циклический градиент Gemini по фазе `t` (0.0..1.0).
-pub fn gemini_color(t: f32) -> Color {
-    let wrapped = t.rem_euclid(1.0);
-    let n = GEMINI_STOPS.len();
-    let scaled = wrapped * n as f32;
-    let idx = (scaled.floor() as usize) % n;
-    let next = (idx + 1) % n;
-    let frac = scaled - scaled.floor();
-    let (r1, g1, b1) = GEMINI_STOPS[idx];
-    let (r2, g2, b2) = GEMINI_STOPS[next];
-    let lerp = |a: u8, b: u8| -> u8 { (a as f32 + (b as f32 - a as f32) * frac).round() as u8 };
-    Color::Rgb(lerp(r1, r2), lerp(g1, g2), lerp(b1, b2))
-}
-
-fn gradient_spans(text: &str, phase: f32, bg: Option<Color>, bold: bool) -> Vec<Span<'static>> {
-    let chars: Vec<char> = text.chars().collect();
-    let denom = chars.len().max(1) as f32;
-    chars
-        .into_iter()
-        .enumerate()
-        .map(|(i, ch)| {
-            let col = gemini_color(phase + (i as f32) / (denom * 1.15));
-            let mut style = Style::default().fg(col);
-            if let Some(bg_col) = bg {
-                style = style.bg(bg_col);
-            }
-            if bold {
-                style = style.add_modifier(Modifier::BOLD);
-            }
-            Span::styled(ch.to_string(), style)
-        })
-        .collect()
-}
-
 /// Сортирует цели: существующие (сначала не пропатченные и ошибки, затем пропатченные) наверху, отсутствующие — внизу.
 pub fn sort_targets(targets: &mut [TargetStatus]) {
     targets.sort_by_key(|t| match &t.state {
@@ -164,7 +122,7 @@ pub fn sort_targets(targets: &mut [TargetStatus]) {
     });
 }
 
-/// Группирует хелперы `Antigravity Helper*`, чтобы шапка оставалась компактной.
+/// Группирует хелперы `Antigravity Helper*`, чтобы статус оставался компактным.
 pub fn format_running_summary(running: &[String]) -> String {
     let mut main_ag = false;
     let mut ag_helpers = 0usize;
@@ -212,7 +170,7 @@ pub fn compact_path(p: &Path, max_chars: usize) -> String {
 /// Компактное отображение списка IPv4 (например `172.217.113.4 (+7)`).
 pub fn format_dns_ips(ips: &[std::net::Ipv4Addr]) -> String {
     match ips {
-        [] => "НЕ РАЗРЕШАЕТСЯ".into(),
+        [] => "не разрешается".into(),
         [only] => only.to_string(),
         [first, rest @ ..] => format!("{first} (+{})", rest.len()),
     }
@@ -223,7 +181,7 @@ impl App {
     fn new_initial() -> Self {
         Self {
             targets: Vec::new(),
-            list_state: ListState::default(),
+            table_state: TableState::default(),
             running: Vec::new(),
             dns: Vec::new(),
             verify: None,
@@ -251,22 +209,22 @@ impl App {
 
     fn clamp_selection(&mut self) {
         if self.targets.is_empty() {
-            self.list_state.select(None);
+            self.table_state.select(None);
         } else {
-            let idx = self.list_state.selected().unwrap_or(0).min(self.targets.len() - 1);
-            self.list_state.select(Some(idx));
+            let idx = self.table_state.selected().unwrap_or(0).min(self.targets.len() - 1);
+            self.table_state.select(Some(idx));
         }
     }
 
     fn move_selection(&mut self, delta: isize) {
         if self.targets.is_empty() {
-            self.list_state.select(None);
+            self.table_state.select(None);
             return;
         }
         let len = self.targets.len() as isize;
-        let cur = self.list_state.selected().unwrap_or(0) as isize;
+        let cur = self.table_state.selected().unwrap_or(0) as isize;
         let next = (cur + delta).rem_euclid(len) as usize;
-        self.list_state.select(Some(next));
+        self.table_state.select(Some(next));
     }
 
     fn start_worker<F>(&mut self, label: impl Into<String>, job: F)
@@ -518,7 +476,7 @@ impl App {
     }
 
     fn aurora_phase(&self) -> f32 {
-        (self.tick as f32) * 0.025
+        (self.tick as f32) * 0.018
     }
 }
 
@@ -543,393 +501,442 @@ pub fn map_key_to_action(code: KeyCode, modifiers: KeyModifiers) -> Option<Actio
 }
 
 fn panel_block<'a>(title: &'a str, border_color: Color, title_color: Color) -> Block<'a> {
-    let mut block = Block::default()
+    Block::default()
+        .title(Span::styled(
+            format!(" {title} "),
+            Style::default().fg(title_color).add_modifier(Modifier::BOLD),
+        ))
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
         .border_style(Style::default().fg(border_color))
-        .style(Style::default().bg(PANEL_BG).fg(STAR_TEXT));
-    if !title.is_empty() {
-        block = block.title(Span::styled(
-            format!(" {title} "),
-            Style::default().fg(title_color).add_modifier(Modifier::BOLD),
-        ));
+        .padding(Padding::horizontal(1))
+        .style(Style::default().bg(SPACE_BG).fg(STAR_TEXT))
+}
+
+fn log_panel_height(total_height: u16) -> u16 {
+    if total_height >= 34 {
+        6
+    } else if total_height >= 26 {
+        5
+    } else if total_height >= 22 {
+        4
+    } else {
+        0
     }
-    block
 }
 
 fn draw(frame: &mut Frame, app: &mut App) {
     let area = frame.area();
-    // Заливаем весь экран космическим чёрным фоном
     frame.render_widget(Block::default().style(Style::default().bg(SPACE_BG)), area);
+
+    let w = area.width as usize;
+    let h = area.height;
+    let wide = area.width >= 96;
+    let log_h = log_panel_height(h);
+
+    let min_body = if wide { 10 } else { 12 };
+    let allow_tall = h >= header_height(w, true) + log_h + min_body + 2;
+    let head_h = header_height(w, allow_tall);
+
+    let mut constraints = vec![Constraint::Length(head_h), Constraint::Min(6)];
+    if log_h > 0 {
+        constraints.push(Constraint::Length(log_h));
+    }
+    constraints.push(Constraint::Length(1)); // строка пути / статуса без рамки
+    constraints.push(Constraint::Length(1)); // подвал клавиш без рамки
 
     let root = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(4),
-            Constraint::Min(10),
-            Constraint::Length(6),
-            Constraint::Length(3),
-        ])
+        .constraints(constraints)
         .split(area);
 
-    draw_header(frame, root[0], app);
+    // 1. Открытая шапка без рамки (глаз + AG-UNLOCKER + градиентная линейка)
+    let header_lines = render_header(w, allow_tall, app.tick, env!("CARGO_PKG_VERSION"));
+    frame.render_widget(
+        Paragraph::new(header_lines).style(Style::default().bg(SPACE_BG)),
+        root[0],
+    );
 
-    let wide = area.width >= 96;
-    let body = Layout::default()
-        .direction(if wide { Direction::Horizontal } else { Direction::Vertical })
-        .constraints(if wide {
-            [Constraint::Percentage(52), Constraint::Percentage(48)]
-        } else {
-            [Constraint::Percentage(50), Constraint::Percentage(50)]
-        })
-        .split(root[1]);
+    // 2. Тело: 2 чистые скруглённые панели рядом (или друг над другом на узком экране)
+    let body_area = root[1];
+    let (targets_area, side_area) = if wide {
+        let side_w = if area.width >= 120 { 48 } else { 42 };
+        let cols = Layout::default()
+            .direction(Direction::Horizontal)
+            .constraints([Constraint::Min(30), Constraint::Length(side_w)])
+            .split(body_area);
+        (cols[0], cols[1])
+    } else {
+        let rows = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([Constraint::Percentage(48), Constraint::Percentage(52)])
+            .split(body_area);
+        (rows[1], rows[0])
+    };
 
-    draw_targets(frame, body[0], app);
-    draw_network(frame, body[1], app);
-    draw_logs(frame, root[2], app);
-    draw_footer(frame, root[3], app);
+    draw_targets_panel(frame, targets_area, app);
+    draw_status_panel(frame, side_area, app);
+
+    // 3. Панель журнала (если хватает высоты)
+    let (toast_idx, footer_idx) = if log_h > 0 {
+        draw_log_panel(frame, root[2], app);
+        (3, 4)
+    } else {
+        (2, 3)
+    };
+
+    // 4. Однострочный путь / статус без рамки + однострочный подвал без рамки
+    draw_status_line(frame, root[toast_idx], app, log_h == 0);
+    draw_footer_line(frame, root[footer_idx], app);
 
     if app.mode == InputMode::AddPath {
         draw_add_path_modal(frame, area, app);
     }
 }
 
-fn draw_header(frame: &mut Frame, area: Rect, app: &App) {
+fn draw_targets_panel(frame: &mut Frame, area: Rect, app: &mut App) {
     let phase = app.aurora_phase();
-    let (patched, existing) = app.target_counts();
-    let patch_style = if !app.loaded_once {
-        Style::default().fg(STAR_MUTED)
-    } else if existing > 0 && patched == existing {
-        Style::default().fg(STATUS_OK).add_modifier(Modifier::BOLD)
-    } else if patched > 0 {
-        Style::default().fg(STATUS_WARN).add_modifier(Modifier::BOLD)
-    } else {
-        Style::default().fg(STAR_MUTED)
-    };
+    let accent = gemini_color(phase + 0.12);
+    let inner_w = area.width.saturating_sub(4) as usize;
 
-    let mut line1_spans = vec![Span::raw(" ")];
-    line1_spans.extend(gradient_spans(" ✦ AG-UNLOCKER ✦ ", phase, Some(PILL_BG), true));
-    line1_spans.push(Span::styled(
-        format!("  v{}", env!("CARGO_PKG_VERSION")),
-        Style::default().fg(STAR_MUTED),
-    ));
-    line1_spans.push(Span::styled("  ·  ", Style::default().fg(STAR_FAINT)));
-    line1_spans.push(Span::styled(std::env::consts::OS, Style::default().fg(STAR_MUTED)));
-    line1_spans.push(Span::styled("  ·  ", Style::default().fg(STAR_FAINT)));
-    let goals_text = if app.loaded_once {
-        format!("Цели: {patched}/{existing} пропатчено")
-    } else {
-        "Цели: сканирование…".into()
-    };
-    line1_spans.push(Span::styled(goals_text, patch_style));
+    // 2 (#) + 4 (ТИП) + 18 (СОСТОЯНИЕ) + отступы
+    let path_col_w = inner_w.saturating_sub(28).max(16);
 
-    if let Some(label) = &app.busy {
-        let spin = STAR_SPINNER[app.tick % STAR_SPINNER.len()];
-        line1_spans.push(Span::styled("  ·  ", Style::default().fg(STAR_FAINT)));
-        line1_spans.push(Span::styled(
-            format!("{spin} "),
-            Style::default().fg(gemini_color(phase + 0.35)).add_modifier(Modifier::BOLD),
-        ));
-        line1_spans.push(Span::styled(
-            label.as_str(),
-            Style::default().fg(STAR_TEXT).add_modifier(Modifier::BOLD),
-        ));
-    } else {
-        line1_spans.push(Span::styled("  ·  ", Style::default().fg(STAR_FAINT)));
-        line1_spans.push(Span::styled("✦ Готов", Style::default().fg(STATUS_OK)));
-    }
+    let header = Row::new(vec![
+        Cell::from("#").style(Style::default().fg(STAR_MUTED)),
+        Cell::from("ФАЙЛ").style(Style::default().fg(accent).add_modifier(Modifier::BOLD)),
+        Cell::from("ТИП").style(Style::default().fg(accent).add_modifier(Modifier::BOLD)),
+        Cell::from("СОСТОЯНИЕ").style(Style::default().fg(accent).add_modifier(Modifier::BOLD)),
+    ])
+    .bottom_margin(0);
 
-    let proc_span = if !app.loaded_once {
-        Span::styled("· Проверка процессов…", Style::default().fg(STAR_MUTED))
-    } else if app.running.is_empty() {
-        Span::styled("● Процессы свободны", Style::default().fg(STATUS_OK))
-    } else {
-        Span::styled(
-            format!("● Запущено: {}", format_running_summary(&app.running)),
-            Style::default().fg(STATUS_WARN),
-        )
-    };
-
-    let line2 = Line::from(vec![
-        Span::raw(" "),
-        proc_span,
-        Span::styled("   │   ", Style::default().fg(BORDER_DIM)),
-        Span::styled(
-            format!("Данные: {}", shorten_home(&data_dir())),
-            Style::default().fg(STAR_MUTED),
-        ),
-    ]);
-
-    let border_col = gemini_color(phase);
-    let block = panel_block("", border_col, border_col);
-    frame.render_widget(Paragraph::new(vec![Line::from(line1_spans), line2]).block(block), area);
-}
-
-fn draw_targets(frame: &mut Frame, area: Rect, app: &mut App) {
-    let phase = app.aurora_phase();
-    let chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Min(4), Constraint::Length(4)])
-        .split(area);
-
-    let max_path_chars = chunks[0].width.saturating_sub(14) as usize;
-    let items: Vec<ListItem> = if !app.loaded_once {
-        let spin = STAR_SPINNER[app.tick % STAR_SPINNER.len()];
-        vec![ListItem::new(Line::from(vec![
-            Span::styled(format!("  {spin} "), Style::default().fg(gemini_color(phase))),
-            Span::styled("Поиск файлов Antigravity…", Style::default().fg(STAR_MUTED)),
-        ]))]
+    let rows: Vec<Row> = if !app.loaded_once {
+        let spin = SPINNER[app.tick % SPINNER.len()];
+        vec![Row::new(vec![
+            Cell::from(""),
+            Cell::from(Line::from(vec![
+                Span::styled(format!("{spin} "), Style::default().fg(accent)),
+                Span::styled("Поиск файлов Antigravity…", Style::default().fg(STAR_MUTED)),
+            ])),
+            Cell::from(""),
+            Cell::from(""),
+        ])]
     } else {
         app.targets
             .iter()
-            .map(|t| {
+            .enumerate()
+            .map(|(i, t)| {
                 let kind = match t.kind {
                     TargetKind::Binary => "BIN",
-                    TargetKind::Js => "JS ",
+                    TargetKind::Js => "JS",
                 };
-                let (dot, dot_col, detail, is_missing) = match &t.state {
-                    TargetState::Patched(d) => ("●", STATUS_OK, format!("ПРОПАТЧЕН ({d})"), false),
-                    TargetState::Unpatched(d) => ("●", STATUS_WARN, format!("НЕ ПРОПАТЧЕН ({d})"), false),
-                    TargetState::Missing => ("○", STAR_FAINT, "нет файла".into(), true),
-                    TargetState::Error(e) => ("●", STATUS_ERR, e.clone(), false),
+                let (status_text, status_col, is_missing) = match &t.state {
+                    TargetState::Patched(_) => ("● пропатчен".to_string(), STATUS_OK, false),
+                    TargetState::Unpatched(_) => ("● не пропатчен".to_string(), STATUS_WARN, false),
+                    TargetState::Missing => ("○ нет файла".to_string(), STAR_FAINT, true),
+                    TargetState::Error(_) => ("✕ ошибка".to_string(), STATUS_ERR, false),
                 };
-                let short = compact_path(&t.path, max_path_chars);
-                let line = Line::from(vec![
-                    Span::styled(dot, Style::default().fg(dot_col).add_modifier(Modifier::BOLD)),
-                    Span::raw(" "),
-                    Span::styled(kind, Style::default().fg(if is_missing { STAR_FAINT } else { gemini_color(phase + 0.15) })),
-                    Span::raw(" "),
-                    Span::styled(short, Style::default().fg(if is_missing { STAR_FAINT } else { STAR_TEXT })),
-                ]);
-                let sub = Line::from(vec![
-                    Span::raw("      "),
-                    Span::styled(detail, Style::default().fg(dot_col)),
-                ]);
-                ListItem::new(vec![line, sub])
+                let path_str = compact_path(&t.path, path_col_w);
+                let path_style = if is_missing {
+                    Style::default().fg(STAR_FAINT)
+                } else {
+                    Style::default().fg(STAR_TEXT)
+                };
+                let kind_style = if is_missing {
+                    Style::default().fg(STAR_FAINT)
+                } else {
+                    Style::default().fg(STAR_MUTED)
+                };
+                Row::new(vec![
+                    Cell::from(format!("{}", i + 1)).style(Style::default().fg(STAR_MUTED)),
+                    Cell::from(path_str).style(path_style),
+                    Cell::from(kind).style(kind_style),
+                    Cell::from(status_text).style(Style::default().fg(status_col)),
+                ])
             })
             .collect()
     };
 
-    let list = List::new(items)
-        .block(panel_block("Цели Antigravity (↑/↓)", BORDER_DIM, gemini_color(phase + 0.1)))
-        .highlight_style(Style::default().bg(SELECT_BG).add_modifier(Modifier::BOLD))
-        .highlight_symbol("▸ ");
+    let (patched, existing) = app.target_counts();
+    let title = if app.loaded_once {
+        format!("ЦЕЛИ · {patched}/{existing} пропатчено")
+    } else {
+        "ЦЕЛИ".into()
+    };
 
-    frame.render_stateful_widget(list, chunks[0], &mut app.list_state);
+    let table = Table::new(
+        rows,
+        [
+            Constraint::Length(2),
+            Constraint::Min(16),
+            Constraint::Length(4),
+            Constraint::Length(16),
+        ],
+    )
+    .header(header)
+    .column_spacing(2)
+    .block(panel_block(&title, FRAME, gemini_color(phase + 0.15)))
+    .row_highlight_style(Style::default().bg(SELECT_BG).add_modifier(Modifier::BOLD))
+    .highlight_symbol("▸ ");
 
-    let selected_text = app
-        .list_state
-        .selected()
-        .and_then(|i| app.targets.get(i))
-        .map(|t| t.path.display().to_string())
-        .unwrap_or_else(|| "Нажмите [P]/[З], чтобы добавить папку или файл вручную".into());
-    let detail = Paragraph::new(selected_text)
-        .wrap(Wrap { trim: false })
-        .style(Style::default().fg(STAR_MUTED))
-        .block(panel_block("Полный путь", BORDER_DIM, STAR_MUTED));
-    frame.render_widget(detail, chunks[1]);
+    frame.render_stateful_widget(table, area, &mut app.table_state);
 }
 
-fn draw_network(frame: &mut Frame, area: Rect, app: &App) {
+fn draw_status_panel(frame: &mut Frame, area: Rect, app: &App) {
     let phase = app.aurora_phase();
+    let accent = gemini_color(phase + 0.35);
+    let inner_w = area.width.saturating_sub(4) as usize;
     let mut lines: Vec<Line> = Vec::new();
 
+    // Фаза работы (как в Hunter CLI)
+    if let Some(label) = &app.busy {
+        let spin = SPINNER[app.tick % SPINNER.len()];
+        lines.push(Line::from(vec![
+            Span::styled(format!("{spin} "), Style::default().fg(accent).add_modifier(Modifier::BOLD)),
+            Span::styled(label.as_str(), Style::default().fg(STAR_TEXT).add_modifier(Modifier::BOLD)),
+        ]));
+    } else {
+        lines.push(Line::from(vec![
+            Span::styled("● ", Style::default().fg(STATUS_OK).add_modifier(Modifier::BOLD)),
+            Span::styled("ГОТОВ", Style::default().fg(STATUS_OK).add_modifier(Modifier::BOLD)),
+            Span::styled(
+                format!("  ·  {}", std::env::consts::OS),
+                Style::default().fg(STAR_MUTED),
+            ),
+        ]));
+    }
+
+    // Компактная сводка процессов
+    let proc_line = if !app.loaded_once {
+        Line::from(vec![
+            Span::styled("Процессы   ", Style::default().fg(STAR_MUTED)),
+            Span::styled("проверка…", Style::default().fg(STAR_FAINT)),
+        ])
+    } else if app.running.is_empty() {
+        Line::from(vec![
+            Span::styled("Процессы   ", Style::default().fg(STAR_MUTED)),
+            Span::styled("свободны", Style::default().fg(STATUS_OK)),
+        ])
+    } else {
+        Line::from(vec![
+            Span::styled("Процессы   ", Style::default().fg(STAR_MUTED)),
+            Span::styled(format_running_summary(&app.running), Style::default().fg(STATUS_WARN)),
+        ])
+    };
+    lines.push(proc_line);
+
+    // Тонкий разделитель внутри панели
+    lines.push(Line::from(Span::styled(
+        "─".repeat(inner_w.max(8)),
+        Style::default().fg(FRAME),
+    )));
+
+    // Сетевой блок: либо полный verify, либо компактный DNS
     if let Some(report) = &app.verify {
         lines.push(Line::from(vec![
-            Span::styled("Итог: ", Style::default().fg(STAR_MUTED)),
+            Span::styled("Сеть       ", Style::default().fg(STAR_MUTED)),
             Span::styled(
-                if report.ok { "ОК" } else { "ЕСТЬ ПРОБЛЕМЫ" },
+                if report.ok { "ОК" } else { "есть проблемы" },
                 Style::default()
                     .fg(if report.ok { STATUS_OK } else { STATUS_ERR })
                     .add_modifier(Modifier::BOLD),
             ),
             Span::styled(
-                format!("  ·  {:.2} с", report.elapsed.as_secs_f64()),
+                format!("  ({:.2} с)", report.elapsed.as_secs_f64()),
                 Style::default().fg(STAR_MUTED),
             ),
         ]));
-        lines.push(Line::from(""));
 
         for h in &report.hosts {
-            let (mark, col) = if h.cert_ok { ("✓", STATUS_OK) } else { ("✗", STATUS_ERR) };
+            let (mark, col) = if h.cert_ok { ("✓", STATUS_OK) } else { ("✕", STATUS_ERR) };
             let ip_s = h.ip.map(|ip| ip.to_string()).unwrap_or_else(|| "—".into());
+            let short_host = h.host.strip_suffix(".googleapis.com").unwrap_or(h.host);
             lines.push(Line::from(vec![
-                Span::styled(format!("{mark} "), Style::default().fg(col).add_modifier(Modifier::BOLD)),
-                Span::styled(h.host, Style::default().fg(STAR_TEXT)),
-                Span::styled(format!("  {ip_s}"), Style::default().fg(STAR_MUTED)),
+                Span::styled(format!("{mark} "), Style::default().fg(col)),
+                Span::styled(format!("{short_host:<18} "), Style::default().fg(STAR_TEXT)),
+                Span::styled(ip_s, Style::default().fg(STAR_MUTED)),
             ]));
             if let Some(w) = &h.warning {
-                lines.push(Line::from(vec![
-                    Span::raw("  "),
-                    Span::styled(w.as_str(), Style::default().fg(STATUS_WARN)),
-                ]));
-            }
-            if let Some(hint) = &h.hint {
-                lines.push(Line::from(vec![
-                    Span::raw("  "),
-                    Span::styled(hint.as_str(), Style::default().fg(STAR_MUTED)),
-                ]));
+                lines.push(Line::from(Span::styled(format!("  ! {w}"), Style::default().fg(STATUS_WARN))));
             }
         }
 
-        lines.push(Line::from(""));
         let ip4 = match &report.cf4 {
-            Some(c) => format!("{}  ({} · {})", c.ip, c.loc, c.colo),
+            Some(c) => format!("{} ({}·{})", c.ip, c.loc, c.colo),
             None => "недоступен".into(),
         };
-        let ip6 = match &report.cf6 {
-            Some(c) => format!("{}  ({})", c.ip, c.loc),
-            None => "не используется".into(),
-        };
-        let geo = report.google_country.as_deref().unwrap_or("не определена");
-
+        let geo = report.google_country.as_deref().unwrap_or("—");
         lines.push(Line::from(vec![
             Span::styled("IPv4       ", Style::default().fg(STAR_MUTED)),
             Span::styled(ip4, Style::default().fg(STAR_TEXT)),
         ]));
-        lines.push(Line::from(vec![
-            Span::styled("IPv6       ", Style::default().fg(STAR_MUTED)),
-            Span::styled(ip6, Style::default().fg(STAR_MUTED)),
-        ]));
-        lines.push(Line::from(vec![
-            Span::styled("Google Geo ", Style::default().fg(STAR_MUTED)),
-            Span::styled(geo, Style::default().fg(gemini_color(phase + 0.45)).add_modifier(Modifier::BOLD)),
-        ]));
-
-        let probe_line = match &report.probe_result {
-            Some(Ok(_)) if report.probe_ok => Line::from(vec![
-                Span::styled("Проба API  ", Style::default().fg(STAR_MUTED)),
-                Span::styled("HTTP 401 UNAUTHENTICATED ✓", Style::default().fg(STATUS_OK)),
-            ]),
-            Some(Ok(resp)) => Line::from(vec![
-                Span::styled("Проба API  ", Style::default().fg(STAR_MUTED)),
-                Span::styled(
-                    format!("не 401: {}", resp.chars().take(48).collect::<String>()),
-                    Style::default().fg(STATUS_WARN),
-                ),
-            ]),
-            Some(Err(e)) => Line::from(vec![
-                Span::styled("Проба API  ", Style::default().fg(STAR_MUTED)),
-                Span::styled(format!("ошибка: {e}"), Style::default().fg(STATUS_ERR)),
-            ]),
-            None => Line::from(vec![
-                Span::styled("Проба API  ", Style::default().fg(STAR_MUTED)),
-                Span::styled("пропущена", Style::default().fg(STAR_FAINT)),
-            ]),
-        };
-        lines.push(probe_line);
-
-        for w in &report.geo_warnings {
+        if let Some(c6) = &report.cf6 {
             lines.push(Line::from(vec![
-                Span::styled("! ", Style::default().fg(STATUS_ERR).add_modifier(Modifier::BOLD)),
-                Span::styled(w.as_str(), Style::default().fg(STATUS_WARN)),
+                Span::styled("IPv6       ", Style::default().fg(STAR_MUTED)),
+                Span::styled(format!("{} ({})", c6.ip, c6.loc), Style::default().fg(STAR_MUTED)),
             ]));
         }
+        lines.push(Line::from(vec![
+            Span::styled("GeoIP      ", Style::default().fg(STAR_MUTED)),
+            Span::styled(geo, Style::default().fg(accent).add_modifier(Modifier::BOLD)),
+        ]));
+        let api_span = match &report.probe_result {
+            Some(Ok(_)) if report.probe_ok => {
+                Span::styled("401 UNAUTHENTICATED ✓", Style::default().fg(STATUS_OK))
+            }
+            Some(Ok(_)) => Span::styled("неожиданный ответ", Style::default().fg(STATUS_WARN)),
+            Some(Err(_)) => Span::styled("ошибка запроса", Style::default().fg(STATUS_ERR)),
+            None => Span::styled("пропущена", Style::default().fg(STAR_FAINT)),
+        };
+        lines.push(Line::from(vec![
+            Span::styled("API проба  ", Style::default().fg(STAR_MUTED)),
+            api_span,
+        ]));
+        for w in &report.geo_warnings {
+            lines.push(Line::from(Span::styled(format!("! {w}"), Style::default().fg(STATUS_WARN))));
+        }
     } else {
-        lines.push(Line::from(Span::styled(
-            "Системный DNS gate-хостов:",
-            Style::default().fg(STAR_TEXT).add_modifier(Modifier::BOLD),
-        )));
-        lines.push(Line::from(""));
         if app.dns.is_empty() {
-            let spin = STAR_SPINNER[app.tick % STAR_SPINNER.len()];
+            let spin = SPINNER[app.tick % SPINNER.len()];
             lines.push(Line::from(Span::styled(
-                format!("  {spin} Загрузка DNS…"),
+                format!("{spin} Проверка системного DNS…"),
                 Style::default().fg(STAR_MUTED),
             )));
         } else {
             for entry in &app.dns {
                 let val = format_dns_ips(&entry.ips);
                 let col = if entry.ips.is_empty() { STATUS_ERR } else { STATUS_OK };
+                let short_host = entry.host.strip_suffix(".googleapis.com").unwrap_or(entry.host);
                 lines.push(Line::from(vec![
-                    Span::styled("✦ ", Style::default().fg(col)),
-                    Span::styled(entry.host, Style::default().fg(STAR_TEXT)),
-                    Span::styled(format!("  {val}"), Style::default().fg(col)),
+                    Span::styled("› ", Style::default().fg(COOL)),
+                    Span::styled(format!("{short_host:<18} "), Style::default().fg(STAR_TEXT)),
+                    Span::styled(val, Style::default().fg(col)),
                 ]));
             }
         }
         lines.push(Line::from(""));
         lines.push(Line::from(vec![
             Span::styled("Нажмите ", Style::default().fg(STAR_MUTED)),
-            Span::styled(
-                "V / М",
-                Style::default().fg(gemini_color(phase + 0.5)).add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(
-                " для полной параллельной проверки TLS, IPv4/IPv6, GeoIP Google и API 401.",
-                Style::default().fg(STAR_MUTED),
-            ),
+            Span::styled("V/М", Style::default().fg(accent).add_modifier(Modifier::BOLD)),
+            Span::styled(" для проверки TLS и GeoIP", Style::default().fg(STAR_MUTED)),
         ]));
     }
 
-    let (border_col, title_col) = match &app.verify {
-        Some(r) if r.ok => (STATUS_OK, STATUS_OK),
-        Some(_) => (STATUS_WARN, STATUS_WARN),
-        None => (BORDER_DIM, gemini_color(phase + 0.3)),
+    let border_col = match &app.verify {
+        Some(r) if r.ok => STATUS_OK,
+        Some(_) => STATUS_WARN,
+        None => FRAME,
+    };
+    let title_col = match &app.verify {
+        Some(r) if r.ok => STATUS_OK,
+        Some(_) => STATUS_WARN,
+        None => accent,
     };
 
-    let panel = Paragraph::new(lines)
-        .wrap(Wrap { trim: false })
-        .block(panel_block("Сеть и диагностика", border_col, title_col));
-    frame.render_widget(panel, area);
+    frame.render_widget(
+        Paragraph::new(lines)
+            .wrap(Wrap { trim: false })
+            .block(panel_block("СТАТУС И СЕТЬ", border_col, title_col)),
+        area,
+    );
 }
 
-fn draw_logs(frame: &mut Frame, area: Rect, app: &App) {
+fn draw_log_panel(frame: &mut Frame, area: Rect, app: &App) {
     let visible = area.height.saturating_sub(2) as usize;
     let start = app.logs.len().saturating_sub(visible);
     let lines: Vec<Line> = app.logs[start..]
         .iter()
         .map(|entry| {
-            let (icon, col, text_col) = match entry.level {
+            let (mark, col, text_col) = match entry.level {
                 LogLevel::Ok => ("✓", STATUS_OK, STAR_TEXT),
-                LogLevel::Warn => ("!", STATUS_WARN, STAR_TEXT),
-                LogLevel::Err => ("✗", STATUS_ERR, STAR_TEXT),
-                LogLevel::Info => ("·", STAR_MUTED, STAR_MUTED),
+                LogLevel::Warn => ("!", STATUS_WARN, STATUS_WARN),
+                LogLevel::Err => ("✕", STATUS_ERR, STATUS_ERR),
+                LogLevel::Info => ("›", COOL, STAR_MUTED),
             };
             Line::from(vec![
-                Span::styled(format!(" {icon} "), Style::default().fg(col).add_modifier(Modifier::BOLD)),
+                Span::styled(format!("{mark} "), Style::default().fg(col).add_modifier(Modifier::BOLD)),
                 Span::styled(entry.text.as_str(), Style::default().fg(text_col)),
             ])
         })
         .collect();
 
     frame.render_widget(
-        Paragraph::new(lines).block(panel_block("Журнал действий", BORDER_DIM, STAR_MUTED)),
+        Paragraph::new(lines).block(panel_block("ЖУРНАЛ", FRAME, STAR_MUTED)),
         area,
     );
 }
 
-fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
-    let phase = app.aurora_phase();
-    let line = if app.mode == InputMode::AddPath {
+fn draw_status_line(frame: &mut Frame, area: Rect, app: &App, show_last_log: bool) {
+    let line = if show_last_log {
+        if let Some(last) = app.logs.last() {
+            Line::from(vec![
+                Span::raw("  "),
+                Span::styled(last.text.as_str(), Style::default().fg(STAR_MUTED)),
+            ])
+        } else {
+            Line::from("")
+        }
+    } else if let Some(sel) = app.table_state.selected().and_then(|i| app.targets.get(i)) {
+        let detail = match &sel.state {
+            TargetState::Patched(d) | TargetState::Unpatched(d) => format!("  ·  {d}"),
+            TargetState::Error(e) => format!("  ·  {e}"),
+            TargetState::Missing => String::new(),
+        };
         Line::from(vec![
-            Span::styled(" Enter ", Style::default().fg(SPACE_BG).bg(STATUS_OK).add_modifier(Modifier::BOLD)),
-            Span::styled(" Сохранить путь   ", Style::default().fg(STAR_TEXT)),
-            Span::styled(" Esc ", Style::default().fg(SPACE_BG).bg(STATUS_WARN).add_modifier(Modifier::BOLD)),
-            Span::styled(" Отмена", Style::default().fg(STAR_TEXT)),
+            Span::styled("  Путь: ", Style::default().fg(STAR_FAINT)),
+            Span::styled(sel.path.display().to_string(), Style::default().fg(STAR_MUTED)),
+            Span::styled(detail, Style::default().fg(STAR_FAINT)),
         ])
     } else {
+        Line::from(vec![
+            Span::styled("  Данные: ", Style::default().fg(STAR_FAINT)),
+            Span::styled(shorten_home(&data_dir()), Style::default().fg(STAR_MUTED)),
+        ])
+    };
+    frame.render_widget(Paragraph::new(line).style(Style::default().bg(SPACE_BG)), area);
+}
+
+fn draw_footer_line(frame: &mut Frame, area: Rect, app: &App) {
+    let phase = app.aurora_phase();
+    let max_w = area.width as usize;
+
+    let line = if app.mode == InputMode::AddPath {
+        Line::from(vec![
+            Span::raw(" "),
+            Span::styled(" Enter ", Style::default().fg(SPACE_BG).bg(STATUS_OK).add_modifier(Modifier::BOLD)),
+            Span::styled(" сохранить   ", Style::default().fg(STAR_MUTED)),
+            Span::styled(" Esc ", Style::default().fg(SPACE_BG).bg(STATUS_WARN).add_modifier(Modifier::BOLD)),
+            Span::styled(" отмена", Style::default().fg(STAR_MUTED)),
+        ])
+    } else {
+        // В стиле Hunter CLI: открытая строка без рамки, мягкие инверсные плашки клавиш в градиенте Gemini
         let specs = [
-            ("A/Ф", "Патч"),
-            ("N/Т", "Без Node"),
-            ("R/К", "Откат"),
-            ("V/М", "Сеть"),
-            ("P/З", "Путь"),
-            ("S/Ы", "Обновить"),
-            ("Q/Й", "Выход"),
+            ("A/Ф", "патч"),
+            ("N/Т", "без node"),
+            ("R/К", "откат"),
+            ("V/М", "сеть"),
+            ("P/З", "путь"),
+            ("S/Ы", "обновить"),
+            ("Q/Й", "выход"),
         ];
         let mut spans = vec![Span::raw(" ")];
+        let mut used = 1usize;
         for (i, (k, label)) in specs.into_iter().enumerate() {
+            let chunk = k.chars().count() + label.chars().count() + 6;
+            if used + chunk > max_w {
+                break;
+            }
             let key_col = gemini_color(phase + (i as f32) * 0.14);
             spans.push(Span::styled(
                 format!(" {k} "),
-                Style::default().fg(key_col).bg(PILL_BG).add_modifier(Modifier::BOLD),
+                Style::default().fg(SPACE_BG).bg(key_col).add_modifier(Modifier::BOLD),
             ));
-            spans.push(Span::styled(format!(" {label}  "), Style::default().fg(STAR_MUTED)));
+            spans.push(Span::styled(format!(" {label}   "), Style::default().fg(STAR_MUTED)));
+            used += chunk;
         }
         Line::from(spans)
     };
-    frame.render_widget(Paragraph::new(line).block(panel_block("", BORDER_DIM, STAR_MUTED)), area);
+    frame.render_widget(Paragraph::new(line).style(Style::default().bg(SPACE_BG)), area);
 }
 
 fn draw_add_path_modal(frame: &mut Frame, area: Rect, app: &App) {
@@ -954,7 +961,7 @@ fn draw_add_path_modal(frame: &mut Frame, area: Rect, app: &App) {
             Span::styled("▌", Style::default().fg(accent)),
         ]),
     ];
-    let block = panel_block("Добавить путь вручную", accent, accent);
+    let block = panel_block("ДОБАВИТЬ ПУТЬ", accent, accent);
     frame.render_widget(Paragraph::new(text).wrap(Wrap { trim: false }).block(block), modal);
 }
 
@@ -969,6 +976,7 @@ fn run_loop(terminal: &mut ratatui::DefaultTerminal) -> io::Result<()> {
     let mut app = App::new_initial();
     app.trigger_refresh();
 
+    // ~8 кадров/с, как в Hunter CLI (глаз моргает примерно раз в 10 секунд)
     let tick_rate = Duration::from_millis(120);
     let mut last_tick = Instant::now();
 
@@ -1019,11 +1027,11 @@ mod tests {
             },
         ];
         sort_targets(&mut targets);
-        let mut list_state = ListState::default();
-        list_state.select(Some(0));
+        let mut table_state = TableState::default();
+        table_state.select(Some(0));
         App {
             targets,
-            list_state,
+            table_state,
             running: vec![
                 "Antigravity".into(),
                 "Antigravity Helper".into(),
@@ -1038,7 +1046,7 @@ mod tests {
             logs: vec![LogEntry { level: LogLevel::Ok, text: "Тестовая запись".into() }],
             busy: None,
             rx: None,
-            tick: 3,
+            tick: 0,
             mode: InputMode::Normal,
             path_input: String::new(),
             should_quit: false,
@@ -1094,7 +1102,7 @@ mod tests {
             "172.217.113.4 (+1)"
         );
         assert_eq!(format_dns_ips(&[Ipv4Addr::new(142, 251, 127, 95)]), "142.251.127.95");
-        assert_eq!(format_dns_ips(&[]), "НЕ РАЗРЕШАЕТСЯ");
+        assert_eq!(format_dns_ips(&[]), "не разрешается");
 
         let app = mock_app();
         assert!(matches!(app.targets[0].state, TargetState::Unpatched(_)));
@@ -1106,18 +1114,20 @@ mod tests {
     fn test_render_wide_narrow_and_modal_without_panic() {
         let mut app = mock_app();
 
+        // Широкий экран: глаз + AG-UNLOCKER + 3 панели
         let backend = TestBackend::new(128, 34);
         let mut terminal = Terminal::new(backend).unwrap();
         terminal.draw(|f| draw(f, &mut app)).unwrap();
         let buf = terminal.backend().buffer();
         let content: String = buf.content.iter().map(|c| c.symbol()).collect();
-        assert!(content.contains("AG-UNLOCKER"));
+        assert!(content.contains("Снятие клиентской блокировки Antigravity"));
+        assert!(content.contains("ЦЕЛИ"));
+        assert!(content.contains("СТАТУС И СЕТЬ"));
+        assert!(content.contains("ЖУРНАЛ"));
         assert!(content.contains("Antigravity (+2), language_server"));
         assert!(content.contains("172.217.113.4 (+1)"));
-        assert!(content.contains("Цели Antigravity"));
-        assert!(content.contains("Сеть и диагностика"));
-        assert!(content.contains("Журнал действий"));
 
+        // Узкий экран + модальное окно ввода пути
         app.mode = InputMode::AddPath;
         app.path_input = "/Applications/Antigravity.app".into();
         let narrow = TestBackend::new(76, 28);
@@ -1125,6 +1135,6 @@ mod tests {
         narrow_term.draw(|f| draw(f, &mut app)).unwrap();
         let nbuf = narrow_term.backend().buffer();
         let ncontent: String = nbuf.content.iter().map(|c| c.symbol()).collect();
-        assert!(ncontent.contains("Добавить путь вручную"));
+        assert!(ncontent.contains("ДОБАВИТЬ ПУТЬ"));
     }
 }

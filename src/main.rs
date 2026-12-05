@@ -1,4 +1,5 @@
 mod backup;
+mod banner;
 mod net;
 mod patch;
 mod targets;
