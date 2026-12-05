@@ -68,9 +68,9 @@ pub fn galaxy_pixel(col: usize, row: usize, tick: usize) -> Option<Color> {
     let ang = gy.atan2(gx) - rot;
     let swirl = ang - 3.9 * r.powf(0.88);
 
-    // 3 чётких симметричных спиральных рукава, сужающихся к внешнему краю
+    // 3 чётких симметричных спиральных рукава, плотных в основе и плавно сужающихся к краю
     let wave = 0.5 + 0.5 * (3.0 * swirl).cos();
-    let power = 1.9 + r * 2.4;
+    let power = 1.25 + r * 1.35;
     let arm = wave.powf(power);
 
     let core = (-r * r * 18.0).exp();
@@ -78,7 +78,7 @@ pub fn galaxy_pixel(col: usize, row: usize, tick: usize) -> Option<Color> {
     let val = core.max(arm * env);
 
     // Чёткий порог без размытой дымки между рукавами
-    if val < 0.30 {
+    if val < 0.27 {
         return None;
     }
 
@@ -92,13 +92,13 @@ pub fn galaxy_pixel(col: usize, row: usize, tick: usize) -> Option<Color> {
         lerp_rgb(base, (255, 252, 240), 0.92)
     } else if core > 0.35 {
         lerp_rgb(base, (255, 242, 212), 0.52)
-    } else if val > 0.68 {
-        let boost = if knot > 0.74 { 0.36 } else { 0.14 };
+    } else if val > 0.64 {
+        let boost = if knot > 0.74 { 0.34 } else { 0.14 };
         lerp_rgb(base, (255, 252, 248), boost)
-    } else if val > 0.46 {
+    } else if val > 0.42 {
         base
     } else {
-        lerp_rgb(SPACE_RGB, base, 0.48)
+        lerp_rgb(SPACE_RGB, base, 0.52)
     };
     Some(Color::Rgb(cr, cg, cb))
 }
