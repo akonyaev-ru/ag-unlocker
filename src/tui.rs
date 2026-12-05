@@ -21,6 +21,10 @@ use crate::patch::{
 };
 use crate::targets::{
     detect_running_targets, find_bin_targets, find_js_targets, save_custom_path, shorten_home,
+    stop_target_processes,
+};
+use crate::watch::{
+    autostart_disable, autostart_enable, autostart_status, toggle_auto_kill, AutostartStatus,
 };
 
 const SPINNER: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
@@ -43,6 +47,9 @@ pub enum Action {
     Apply,
     ApplyNoNode,
     Revert,
+    KillProcesses,
+    ToggleAutostart,
+    ToggleAutoKill,
     Verify,
     AddPathModal,
     Refresh,
@@ -70,6 +77,7 @@ enum WorkerDone {
         targets: Vec<TargetStatus>,
         running: Vec<String>,
         dns: Vec<DnsEntry>,
+        autostart: AutostartStatus,
     },
     Apply {
         targets: Vec<TargetStatus>,
@@ -80,6 +88,14 @@ enum WorkerDone {
         targets: Vec<TargetStatus>,
         running: Vec<String>,
         logs: Vec<LogEntry>,
+    },
+    Kill {
+        running: Vec<String>,
+        entry: LogEntry,
+    },
+    Autostart {
+        status: AutostartStatus,
+        entry: LogEntry,
     },
     Verify {
         report: VerifyReport,
@@ -101,6 +117,7 @@ struct App {
     targets: Vec<TargetStatus>,
     table_state: TableState,
     running: Vec<String>,
+    autostart: AutostartStatus,
     dns: Vec<DnsEntry>,
     verify: Option<VerifyReport>,
     logs: Vec<LogEntry>,
@@ -184,6 +201,7 @@ impl App {
             targets: Vec::new(),
             table_state: TableState::default(),
             running: Vec::new(),
+            autostart: AutostartStatus { enabled: false, auto_kill: false, detail: String::new() },
             dns: Vec::new(),
             verify: None,
             logs: vec![LogEntry {
@@ -252,6 +270,7 @@ impl App {
                 targets,
                 running: detect_running_targets(),
                 dns: check_dns_all(),
+                autostart: autostart_status(),
             }
         });
     }
@@ -321,6 +340,51 @@ impl App {
         });
     }
 
+    fn trigger_kill(&mut self) {
+        self.start_worker("Закрытие процессов Antigravity…", || {
+            let report = stop_target_processes(Duration::from_millis(3500));
+            let level = if !report.ok {
+                LogLevel::Err
+            } else if report.closed > 0 {
+                LogLevel::Ok
+            } else {
+                LogLevel::Info
+            };
+            WorkerDone::Kill {
+                running: detect_running_targets(),
+                entry: LogEntry { level, text: format!("Процессы: {}", report.message) },
+            }
+        });
+    }
+
+    fn trigger_toggle_autostart(&mut self) {
+        let currently_on = self.autostart.enabled;
+        let label = if currently_on {
+            "Отключение фонового автопатчера…"
+        } else {
+            "Включение фонового автопатчера…"
+        };
+        self.start_worker(label, move || {
+            let res = if currently_on { autostart_disable() } else { autostart_enable(None, None) };
+            let level = if res.ok { LogLevel::Ok } else { LogLevel::Err };
+            WorkerDone::Autostart {
+                status: autostart_status(),
+                entry: LogEntry { level, text: res.message },
+            }
+        });
+    }
+
+    fn trigger_toggle_auto_kill(&mut self) {
+        self.start_worker("Переключение авто-kill для автопатчера…", || {
+            let res = toggle_auto_kill();
+            let level = if res.ok { LogLevel::Ok } else { LogLevel::Err };
+            WorkerDone::Autostart {
+                status: autostart_status(),
+                entry: LogEntry { level, text: res.message },
+            }
+        });
+    }
+
     fn trigger_add_path(&mut self, raw: String) {
         self.start_worker("Добавление пользовательского пути…", move || {
             let res = save_custom_path(&raw);
@@ -351,18 +415,19 @@ impl App {
         self.busy = None;
         self.rx = None;
         match msg {
-            WorkerDone::Refresh { targets, running, dns } => {
+            WorkerDone::Refresh { targets, running, dns, autostart } => {
                 let first_load = !self.loaded_once;
                 self.loaded_once = true;
                 self.targets = targets;
                 self.running = running;
                 self.dns = dns;
+                self.autostart = autostart;
                 self.clamp_selection();
                 if first_load && !self.running.is_empty() {
                     let summary = format_running_summary(&self.running);
                     self.push_log(
                         LogLevel::Warn,
-                        format!("Запущены процессы ({summary}) — закройте до патча или перезапустите после"),
+                        format!("Запущены процессы ({summary}) — закройте (K/Л) до патча или перезапустите после"),
                     );
                 }
                 self.push_log(LogLevel::Info, "Статус целей и DNS обновлены");
@@ -382,6 +447,14 @@ impl App {
                 for e in logs {
                     self.push_log(e.level, e.text);
                 }
+            }
+            WorkerDone::Kill { running, entry } => {
+                self.running = running;
+                self.push_log(entry.level, entry.text);
+            }
+            WorkerDone::Autostart { status, entry } => {
+                self.autostart = status;
+                self.push_log(entry.level, entry.text);
             }
             WorkerDone::Verify { report } => {
                 let msg = format!(
@@ -407,6 +480,9 @@ impl App {
             Action::Apply => self.trigger_apply(false),
             Action::ApplyNoNode => self.trigger_apply(true),
             Action::Revert => self.trigger_revert(),
+            Action::KillProcesses => self.trigger_kill(),
+            Action::ToggleAutostart => self.trigger_toggle_autostart(),
+            Action::ToggleAutoKill => self.trigger_toggle_auto_kill(),
             Action::Verify => self.trigger_verify(),
             Action::AddPathModal => {
                 if self.busy.is_none() {
@@ -522,8 +598,11 @@ pub fn map_key_to_action(code: KeyCode, modifiers: KeyModifiers) -> Option<Actio
         KeyCode::Char('v' | 'V' | 'м' | 'М' | '5') => Some(Action::Verify),
         KeyCode::Char('p' | 'P' | 'з' | 'З' | '6') => Some(Action::AddPathModal),
         KeyCode::Char('s' | 'S' | 'ы' | 'Ы' | '1') | KeyCode::F(5) => Some(Action::Refresh),
-        KeyCode::Up | KeyCode::Char('k' | 'K' | 'л' | 'Л') => Some(Action::MoveUp),
-        KeyCode::Down | KeyCode::Char('j' | 'J' | 'о' | 'О') => Some(Action::MoveDown),
+        KeyCode::Char('k' | 'K' | 'л' | 'Л' | '7') => Some(Action::KillProcesses),
+        KeyCode::Char('w' | 'W' | 'ц' | 'Ц' | '8') => Some(Action::ToggleAutostart),
+        KeyCode::Char('x' | 'X' | 'ч' | 'Ч' | '9') => Some(Action::ToggleAutoKill),
+        KeyCode::Up => Some(Action::MoveUp),
+        KeyCode::Down => Some(Action::MoveDown),
         KeyCode::Char('q' | 'Q' | 'й' | 'Й' | '0') | KeyCode::Esc => Some(Action::Quit),
         _ => None,
     }
@@ -736,6 +815,34 @@ fn draw_status_panel(frame: &mut Frame, area: Rect, app: &App) {
     };
     lines.push(proc_line);
 
+    let auto_line = if !app.loaded_once {
+        Line::from(vec![
+            Span::styled("Автопатч   ", Style::default().fg(STAR_MUTED)),
+            Span::styled("проверка…", Style::default().fg(STAR_FAINT)),
+        ])
+    } else if app.autostart.enabled {
+        let (mode_s, mode_col, hint) = if app.autostart.auto_kill {
+            ("авто-kill", STATUS_WARN, " (X: мягко)")
+        } else {
+            ("бережный", STATUS_OK, " (X: kill)")
+        };
+        Line::from(vec![
+            Span::styled("Автопатч   ", Style::default().fg(STAR_MUTED)),
+            Span::styled("вкл", Style::default().fg(STATUS_OK).add_modifier(Modifier::BOLD)),
+            Span::styled(" · ", Style::default().fg(STAR_FAINT)),
+            Span::styled(mode_s, Style::default().fg(mode_col)),
+            Span::styled(hint, Style::default().fg(STAR_FAINT)),
+        ])
+    } else {
+        let mode_hint = if app.autostart.auto_kill { " · авто-kill" } else { "" };
+        Line::from(vec![
+            Span::styled("Автопатч   ", Style::default().fg(STAR_MUTED)),
+            Span::styled("выкл", Style::default().fg(STAR_MUTED)),
+            Span::styled(format!("{mode_hint}  (W: вкл)"), Style::default().fg(STAR_FAINT)),
+        ])
+    };
+    lines.push(auto_line);
+
     lines.push(Line::from(Span::styled(
         "─".repeat(inner_w.max(8)),
         Style::default().fg(FRAME),
@@ -915,17 +1022,19 @@ fn draw_footer_line(frame: &mut Frame, area: Rect, app: &App) {
     } else {
         let specs = [
             ("A/Ф", "патч"),
-            ("N/Т", "без node"),
             ("R/К", "откат"),
+            ("K/Л", "закрыть"),
+            ("W/Ц", "автопатч"),
             ("V/М", "сеть"),
             ("P/З", "путь"),
             ("S/Ы", "обновить"),
+            ("N/Т", "без node"),
             ("Q/Й", "выход"),
         ];
         let mut spans = vec![Span::raw(" ")];
         let mut used = 1usize;
         for (k, label) in specs {
-            let chunk = k.chars().count() + label.chars().count() + 6;
+            let chunk = k.chars().count() + label.chars().count() + 5;
             if used + chunk > max_w {
                 break;
             }
@@ -933,7 +1042,7 @@ fn draw_footer_line(frame: &mut Frame, area: Rect, app: &App) {
                 format!(" {k} "),
                 Style::default().fg(STAR_TEXT).bg(KEY_BG).add_modifier(Modifier::BOLD),
             ));
-            spans.push(Span::styled(format!(" {label}   "), Style::default().fg(STAR_MUTED)));
+            spans.push(Span::styled(format!(" {label}  "), Style::default().fg(STAR_MUTED)));
             used += chunk;
         }
         Line::from(spans)
@@ -1037,6 +1146,11 @@ mod tests {
                 "Antigravity Helper (Renderer)".into(),
                 "language_server".into(),
             ],
+            autostart: AutostartStatus {
+                enabled: false,
+                auto_kill: false,
+                detail: "отключён".into(),
+            },
             dns: vec![DnsEntry {
                 host: "daily-cloudcode-pa.googleapis.com",
                 ips: vec![Ipv4Addr::new(172, 217, 113, 4), Ipv4Addr::new(172, 217, 114, 4)],
@@ -1068,6 +1182,12 @@ mod tests {
         assert_eq!(map_key_to_action(KeyCode::Char('з'), none), Some(Action::AddPathModal));
         assert_eq!(map_key_to_action(KeyCode::Char('s'), none), Some(Action::Refresh));
         assert_eq!(map_key_to_action(KeyCode::Char('ы'), none), Some(Action::Refresh));
+        assert_eq!(map_key_to_action(KeyCode::Char('k'), none), Some(Action::KillProcesses));
+        assert_eq!(map_key_to_action(KeyCode::Char('Л'), none), Some(Action::KillProcesses));
+        assert_eq!(map_key_to_action(KeyCode::Char('w'), none), Some(Action::ToggleAutostart));
+        assert_eq!(map_key_to_action(KeyCode::Char('Ц'), none), Some(Action::ToggleAutostart));
+        assert_eq!(map_key_to_action(KeyCode::Char('x'), none), Some(Action::ToggleAutoKill));
+        assert_eq!(map_key_to_action(KeyCode::Char('Ч'), none), Some(Action::ToggleAutoKill));
         assert_eq!(map_key_to_action(KeyCode::Char('q'), none), Some(Action::Quit));
         assert_eq!(map_key_to_action(KeyCode::Char('й'), none), Some(Action::Quit));
         assert_eq!(map_key_to_action(KeyCode::Esc, none), Some(Action::Quit));
@@ -1125,6 +1245,7 @@ mod tests {
         assert!(content.contains("ЖУРНАЛ"));
         assert!(content.contains("language_server"));
         assert!(content.contains("Antigravity (+2), language_server"));
+        assert!(content.contains("Автопатч"));
         assert!(content.contains("172.217.113.4 (+1)"));
 
         app.mode = InputMode::AddPath;

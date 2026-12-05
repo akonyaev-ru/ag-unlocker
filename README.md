@@ -10,7 +10,8 @@
 - **Клиентский патч бинарей**: переименование литерала `ineligible` → `inexigible` (10 байт → 10 байт, смещения и размер файла сохраняются) в `language_server` / `language_server*.exe` и `agy` / `agy.exe`. На macOS после патча автоматически выполняется ad-hoc переподпись (`codesign --force --sign -`).
 - **Патч IDE (`main.js`)**: переписывает обработчик входа до `AUTH_SUCCESS` с `userTier: pro`, проверяет баланс `{}` и синтаксис через `node --check` (при отсутствии Node.js на Windows есть флаг `--no-node`).
 - **Бэкапы и атомарный откат**: сохраняет оригиналы в системной папке данных (`~/Library/Application Support/ag-unlocker/backup` на macOS, `%LOCALAPPDATA%\ag-unlocker\backup` на Windows, `~/.local/share/ag-unlocker/backup` на Linux; при откате также подхватывает старую `backup/` рядом с бинарём), обновляет бэкап свежим оригиналом после автообновлений Antigravity, перезаписывает файлы атомарно (`write_atomic`).
-- **Проверка процессов и `PATH`**: ищет `agy` в `PATH` на всех ОС и предупреждает, если Antigravity / `language_server` / `agy` сейчас запущены.
+- **Проверка и закрытие процессов (`kill`)**: ищет `agy` в `PATH` на всех ОС, предупреждает о запущенных процессах Antigravity / `language_server` / `agy` и умеет закрывать их (сначала мягко, затем принудительно) по кнопке `K/Л` в TUI или флагам `kill` / `--kill` в CLI.
+- **Фоновый автопатчер (`watch` / `autostart`)**: отслеживает обновление бинарей и `main.js` с защитной паузой стабилизации 5 с, автоматически накатывает патч, обновляет бэкап свежим оригиналом, пишет лог в `watch.log` и отправляет системное уведомление. Устанавливается в автозапуск одной командой (`LaunchAgent` на macOS, Планировщик задач без окна консоли на Windows, `systemd --user` на Linux). По умолчанию работает в бережном режиме (без внезапного закрытия открытой сессии), опционально включается режим `авто-kill` (`--kill` или `X/Ч` в TUI).
 - **Параллельная проверка сети (`verify`)**: системный DNS + TLS-проверка через `rustls` / `webpki-roots` / `x509-parser` + проверка IPv4/IPv6 и геолокации Google + пробный запрос `POST /v1internal:loadCodeAssist` (ожидается HTTP 401 `UNAUTHENTICATED`) выполняются параллельно.
 
 ## Использование
@@ -20,6 +21,9 @@
 - `A` / `Ф` — применить патч (`apply`)
 - `N` / `Т` — применить патч без проверки Node.js (`apply --no-node`)
 - `R` / `К` — откатить патч (`revert`)
+- `K` / `Л` — закрыть процессы Antigravity (мягко, затем принудительно)
+- `W` / `Ц` — включить / выключить фоновый автопатчер в автозапуске ОС
+- `X` / `Ч` — переключить режим автопатчера (`бережный` / `авто-kill`)
 - `V` / `М` — проверить сеть, TLS, IPv4/IPv6 и геолокацию Google (`verify`)
 - `P` / `З` — добавить папку/файл вручную (`add-path`)
 - `S` / `Ы` / `F5` — обновить статус
@@ -31,11 +35,17 @@
 Также поддерживается прямой CLI-режим:
 
 ```bash
-ag-unlocker status                    # состояние целей и DNS
-ag-unlocker apply [--no-node]         # наложить патчи (с сохранением оригиналов в backup/)
-ag-unlocker revert                    # откатить все файлы из backup/
-ag-unlocker verify                    # проверка DNS, TLS, IPv4/IPv6, геолокации Google и 401
-ag-unlocker add-path "/путь/к/папке"  # сохранить кастомную папку/файл в paths.txt
+ag-unlocker status                              # состояние целей, DNS и автопатчера
+ag-unlocker apply [--no-node] [--kill]          # наложить патчи (с --kill сначала закроет процессы)
+ag-unlocker revert [--kill]                     # откатить все файлы из backup/
+ag-unlocker kill                                # закрыть процессы Antigravity / language_server / agy
+ag-unlocker verify                              # проверка DNS, TLS, IPv4/IPv6, геолокации Google и 401
+ag-unlocker watch [--interval 15] [--kill]      # запустить фоновый автопатчер в текущем терминале
+ag-unlocker watch --once                        # разово проверить и пропатчить обновлённые цели
+ag-unlocker autostart on [--kill]               # включить автопатчер в автозапуске ОС
+ag-unlocker autostart off                       # отключить и удалить службу автопатчера
+ag-unlocker autostart status                    # проверить состояние службы, конфиг и путь к логу
+ag-unlocker add-path "/путь/к/папке"            # сохранить кастомную папку/файл в paths.txt
 ```
 
 К `status`, `apply` и `revert` можно также передавать `--path "<путь>"` разово.

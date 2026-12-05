@@ -4,6 +4,8 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use crate::backup::{home_dir, legacy_paths_file, paths_file};
 use crate::patch::OpResult;
@@ -383,9 +385,22 @@ fn match_target_process_name(raw_name: &str) -> Option<String> {
     if matched { Some(base.to_string()) } else { None }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunningProc {
+    pub pid: u32,
+    pub name: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct KillReport {
+    pub ok: bool,
+    pub closed: usize,
+    pub message: String,
+}
+
 #[cfg_attr(windows, allow(dead_code))]
-pub fn parse_running_processes_unix(ps_output: &str, self_pid: u32) -> Vec<String> {
-    let mut seen = HashSet::new();
+pub fn parse_running_procs_unix(ps_output: &str, self_pid: u32) -> Vec<RunningProc> {
+    let mut seen_pids = HashSet::new();
     let mut out = Vec::new();
     for line in ps_output.lines() {
         let trimmed = line.trim();
@@ -395,57 +410,178 @@ pub fn parse_running_processes_unix(ps_output: &str, self_pid: u32) -> Vec<Strin
         let Some((pid_str, comm)) = trimmed.split_once(char::is_whitespace) else {
             continue;
         };
-        if pid_str.parse::<u32>().ok() == Some(self_pid) {
+        let Ok(pid) = pid_str.parse::<u32>() else {
+            continue;
+        };
+        if pid == self_pid || !seen_pids.insert(pid) {
             continue;
         }
         if let Some(name) = match_target_process_name(comm.trim()) {
-            if seen.insert(name.to_lowercase()) {
-                out.push(name);
-            }
+            out.push(RunningProc { pid, name });
         }
     }
     out
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
-pub fn parse_running_processes_windows(csv_output: &str) -> Vec<String> {
-    let mut seen = HashSet::new();
+pub fn parse_running_procs_windows(csv_output: &str, self_pid: u32) -> Vec<RunningProc> {
+    let mut seen_pids = HashSet::new();
     let mut out = Vec::new();
     for line in csv_output.lines() {
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;
         }
-        let image = trimmed.split(',').next().unwrap_or("").trim().trim_matches('"');
+        let mut parts = trimmed.split(',');
+        let image = parts.next().unwrap_or("").trim().trim_matches('"');
+        let pid_str = parts.next().unwrap_or("").trim().trim_matches('"');
+        let Ok(pid) = pid_str.parse::<u32>() else {
+            continue;
+        };
+        if pid == self_pid || !seen_pids.insert(pid) {
+            continue;
+        }
         if let Some(name) = match_target_process_name(image) {
-            if seen.insert(name.to_lowercase()) {
-                out.push(name);
-            }
+            out.push(RunningProc { pid, name });
         }
     }
     out
 }
 
 #[cfg(not(windows))]
-pub fn detect_running_targets() -> Vec<String> {
+pub fn detect_running_procs() -> Vec<RunningProc> {
     let Ok(out) = Command::new("ps").args(["-eo", "pid=,comm="]).output() else {
         return Vec::new();
     };
     if !out.status.success() {
         return Vec::new();
     }
-    parse_running_processes_unix(&String::from_utf8_lossy(&out.stdout), std::process::id())
+    parse_running_procs_unix(&String::from_utf8_lossy(&out.stdout), std::process::id())
 }
 
 #[cfg(windows)]
-pub fn detect_running_targets() -> Vec<String> {
+pub fn detect_running_procs() -> Vec<RunningProc> {
     let Ok(out) = Command::new("tasklist").args(["/FO", "CSV", "/NH"]).output() else {
         return Vec::new();
     };
     if !out.status.success() {
         return Vec::new();
     }
-    parse_running_processes_windows(&String::from_utf8_lossy(&out.stdout))
+    parse_running_procs_windows(&String::from_utf8_lossy(&out.stdout), std::process::id())
+}
+
+pub fn detect_running_targets() -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for proc in detect_running_procs() {
+        if seen.insert(proc.name.to_lowercase()) {
+            out.push(proc.name);
+        }
+    }
+    out
+}
+
+#[cfg(not(windows))]
+fn send_graceful_stop(procs: &[RunningProc]) {
+    #[cfg(target_os = "macos")]
+    {
+        if procs.iter().any(|p| p.name.to_lowercase().starts_with("antigravity")) {
+            let _ = Command::new("osascript")
+                .args(["-e", "tell application \"Antigravity\" to quit"])
+                .output();
+            let _ = Command::new("osascript")
+                .args(["-e", "tell application \"Antigravity IDE\" to quit"])
+                .output();
+        }
+    }
+    let pids: Vec<String> = procs.iter().map(|p| p.pid.to_string()).collect();
+    if !pids.is_empty() {
+        let _ = Command::new("kill").arg("-TERM").args(&pids).output();
+    }
+}
+
+#[cfg(not(windows))]
+fn send_force_kill(procs: &[RunningProc]) {
+    let pids: Vec<String> = procs.iter().map(|p| p.pid.to_string()).collect();
+    if !pids.is_empty() {
+        let _ = Command::new("kill").arg("-9").args(&pids).output();
+    }
+}
+
+#[cfg(windows)]
+fn send_graceful_stop(procs: &[RunningProc]) {
+    for p in procs {
+        let _ = Command::new("taskkill").args(["/PID", &p.pid.to_string()]).output();
+    }
+}
+
+#[cfg(windows)]
+fn send_force_kill(procs: &[RunningProc]) {
+    for p in procs {
+        let _ = Command::new("taskkill").args(["/F", "/T", "/PID", &p.pid.to_string()]).output();
+    }
+}
+
+fn wait_until_stopped(timeout: Duration) -> Vec<RunningProc> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let alive = detect_running_procs();
+        if alive.is_empty() || Instant::now() >= deadline {
+            return alive;
+        }
+        thread::sleep(Duration::from_millis(200));
+    }
+}
+
+/// Мягко закрывает процессы Antigravity (`SIGTERM` / `quit` / `WM_CLOSE`),
+/// а если они не завершились за `grace_timeout` — принудительно завершает (`SIGKILL` / `taskkill /F`).
+pub fn stop_target_processes(grace_timeout: Duration) -> KillReport {
+    let initial = detect_running_procs();
+    if initial.is_empty() {
+        return KillReport {
+            ok: true,
+            closed: 0,
+            message: "запущенных процессов Antigravity не найдено".into(),
+        };
+    }
+    let total = initial.len();
+
+    send_graceful_stop(&initial);
+    let mut alive = wait_until_stopped(grace_timeout);
+    let mut used_force = false;
+
+    if !alive.is_empty() {
+        used_force = true;
+        send_force_kill(&alive);
+        alive = wait_until_stopped(Duration::from_millis(1500));
+    }
+
+    let closed = total.saturating_sub(alive.len());
+    if alive.is_empty() {
+        let msg = if used_force {
+            format!("процессы закрыты (часть завершена принудительно, всего: {total})")
+        } else {
+            format!("процессы мягко закрыты (всего: {total})")
+        };
+        KillReport { ok: true, closed, message: msg }
+    } else {
+        let rem_names: Vec<String> = {
+            let mut seen = HashSet::new();
+            alive
+                .into_iter()
+                .filter(|p| seen.insert(p.name.to_lowercase()))
+                .map(|p| p.name)
+                .collect()
+        };
+        KillReport {
+            ok: false,
+            closed,
+            message: format!(
+                "не удалось закрыть часть процессов ({}) — возможно, нужны права администратора",
+                rem_names.join(", ")
+            ),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -551,10 +687,15 @@ mod tests {
   424 /usr/local/bin/ag-unlocker
   999 /Applications/Antigravity.app/Contents/Resources/bin/language_server_self
 ";
-        let unix_found = parse_running_processes_unix(ps_out, 999);
+        let unix_found = parse_running_procs_unix(ps_out, 999);
         assert_eq!(
             unix_found,
-            vec!["Antigravity", "Antigravity IDE", "language_server", "agy"]
+            vec![
+                RunningProc { pid: 420, name: "Antigravity".into() },
+                RunningProc { pid: 421, name: "Antigravity IDE".into() },
+                RunningProc { pid: 422, name: "language_server".into() },
+                RunningProc { pid: 423, name: "agy".into() },
+            ]
         );
 
         let tasklist_csv = "\
@@ -565,10 +706,15 @@ mod tests {
 \"ag-unlocker.exe\",\"4567\",\"Console\",\"1\",\"5,000 K\"
 \"Antigravity.exe\",\"5678\",\"Console\",\"1\",\"90,000 K\"
 ";
-        let win_found = parse_running_processes_windows(tasklist_csv);
+        let win_found = parse_running_procs_windows(tasklist_csv, 9999);
         assert_eq!(
             win_found,
-            vec!["Antigravity.exe", "language_server_windows_x64.exe", "agy.exe"]
+            vec![
+                RunningProc { pid: 1234, name: "Antigravity.exe".into() },
+                RunningProc { pid: 2345, name: "language_server_windows_x64.exe".into() },
+                RunningProc { pid: 3456, name: "agy.exe".into() },
+                RunningProc { pid: 5678, name: "Antigravity.exe".into() },
+            ]
         );
     }
 }
