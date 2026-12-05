@@ -14,7 +14,7 @@ use ratatui::widgets::{
 use ratatui::Frame;
 
 use crate::backup::{backup_dir, data_dir};
-use crate::banner::{gemini_color, header_height, render_header};
+use crate::banner::{header_height, render_header, SPACE_BG};
 use crate::net::{check_dns_all, run_verify, DnsEntry, VerifyReport};
 use crate::patch::{
     inspect_all_targets, patch_binary, patch_js, revert_file, TargetKind, TargetState, TargetStatus,
@@ -25,17 +25,18 @@ use crate::targets::{
 
 const SPINNER: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
-// Глубокий космический фон + акценты Gemini (структура и ритм как в Hunter CLI)
-const SPACE_BG: Color = Color::Rgb(9, 10, 16);
-const SELECT_BG: Color = Color::Rgb(24, 27, 46);
-const FRAME: Color = Color::Rgb(54, 58, 86);
-const STAR_TEXT: Color = Color::Rgb(238, 241, 255);
-const STAR_MUTED: Color = Color::Rgb(132, 140, 170);
-const STAR_FAINT: Color = Color::Rgb(78, 84, 112);
-const STATUS_OK: Color = Color::Rgb(65, 217, 127);
-const STATUS_WARN: Color = Color::Rgb(255, 176, 32);
-const STATUS_ERR: Color = Color::Rgb(255, 92, 92);
-const COOL: Color = Color::Rgb(96, 213, 250);
+// Чистая спокойная палитра: космический чёрный фон + белый/серый текст, цвет только на логотипе и статусах
+const SELECT_BG: Color = Color::Rgb(24, 30, 44);
+const KEY_BG: Color = Color::Rgb(30, 36, 52);
+const FRAME: Color = Color::Rgb(44, 50, 68);
+const TITLE_TEXT: Color = Color::Rgb(203, 213, 225);
+const STAR_TEXT: Color = Color::Rgb(236, 240, 248);
+const STAR_MUTED: Color = Color::Rgb(138, 150, 174);
+const STAR_FAINT: Color = Color::Rgb(78, 88, 110);
+const STATUS_OK: Color = Color::Rgb(74, 222, 128);
+const STATUS_WARN: Color = Color::Rgb(251, 191, 36);
+const STATUS_ERR: Color = Color::Rgb(248, 113, 113);
+const COOL: Color = Color::Rgb(125, 211, 252);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -475,8 +476,36 @@ impl App {
         (patched, existing)
     }
 
-    fn aurora_phase(&self) -> f32 {
-        (self.tick as f32) * 0.018
+    fn header_status_spans(&self) -> Vec<Span<'static>> {
+        let mut spans = Vec::new();
+        if let Some(label) = &self.busy {
+            let spin = SPINNER[self.tick % SPINNER.len()];
+            spans.push(Span::styled(format!("{spin} "), Style::default().fg(COOL)));
+            spans.push(Span::styled(label.clone(), Style::default().fg(STAR_TEXT)));
+        } else {
+            spans.push(Span::styled("● ", Style::default().fg(STATUS_OK)));
+            spans.push(Span::styled("Готов", Style::default().fg(STATUS_OK)));
+        }
+        spans.push(Span::styled(
+            format!("  ·  {}", std::env::consts::OS),
+            Style::default().fg(STAR_MUTED),
+        ));
+        if self.loaded_once {
+            let (patched, existing) = self.target_counts();
+            let col = if existing > 0 && patched == existing {
+                STATUS_OK
+            } else if patched > 0 {
+                STATUS_WARN
+            } else {
+                STAR_MUTED
+            };
+            spans.push(Span::styled("  ·  ", Style::default().fg(STAR_FAINT)));
+            spans.push(Span::styled(
+                format!("Цели: {patched}/{existing} пропатчено"),
+                Style::default().fg(col),
+            ));
+        }
+        spans
     }
 }
 
@@ -542,25 +571,31 @@ fn draw(frame: &mut Frame, app: &mut App) {
     if log_h > 0 {
         constraints.push(Constraint::Length(log_h));
     }
-    constraints.push(Constraint::Length(1)); // строка пути / статуса без рамки
-    constraints.push(Constraint::Length(1)); // подвал клавиш без рамки
+    constraints.push(Constraint::Length(1));
+    constraints.push(Constraint::Length(1));
 
     let root = Layout::default()
         .direction(Direction::Vertical)
         .constraints(constraints)
         .split(area);
 
-    // 1. Открытая шапка без рамки (глаз + AG-UNLOCKER + градиентная линейка)
-    let header_lines = render_header(w, allow_tall, app.tick, env!("CARGO_PKG_VERSION"));
+    // 1. Чистая открытая шапка: логотип Antigravity + обычный текст AG-Unlocker
+    let header_lines = render_header(
+        w,
+        allow_tall,
+        app.tick,
+        env!("CARGO_PKG_VERSION"),
+        app.header_status_spans(),
+    );
     frame.render_widget(
         Paragraph::new(header_lines).style(Style::default().bg(SPACE_BG)),
         root[0],
     );
 
-    // 2. Тело: 2 чистые скруглённые панели рядом (или друг над другом на узком экране)
+    // 2. Тело: 2 спокойные панели рядом (или друг над другом на узком экране)
     let body_area = root[1];
     let (targets_area, side_area) = if wide {
-        let side_w = if area.width >= 120 { 48 } else { 42 };
+        let side_w = if area.width >= 120 { 46 } else { 40 };
         let cols = Layout::default()
             .direction(Direction::Horizontal)
             .constraints([Constraint::Min(30), Constraint::Length(side_w)])
@@ -577,7 +612,7 @@ fn draw(frame: &mut Frame, app: &mut App) {
     draw_targets_panel(frame, targets_area, app);
     draw_status_panel(frame, side_area, app);
 
-    // 3. Панель журнала (если хватает высоты)
+    // 3. Панель журнала
     let (toast_idx, footer_idx) = if log_h > 0 {
         draw_log_panel(frame, root[2], app);
         (3, 4)
@@ -585,7 +620,7 @@ fn draw(frame: &mut Frame, app: &mut App) {
         (2, 3)
     };
 
-    // 4. Однострочный путь / статус без рамки + однострочный подвал без рамки
+    // 4. Открытые строка пути и подвал клавиш
     draw_status_line(frame, root[toast_idx], app, log_h == 0);
     draw_footer_line(frame, root[footer_idx], app);
 
@@ -595,27 +630,23 @@ fn draw(frame: &mut Frame, app: &mut App) {
 }
 
 fn draw_targets_panel(frame: &mut Frame, area: Rect, app: &mut App) {
-    let phase = app.aurora_phase();
-    let accent = gemini_color(phase + 0.12);
     let inner_w = area.width.saturating_sub(4) as usize;
-
-    // 2 (#) + 4 (ТИП) + 18 (СОСТОЯНИЕ) + отступы
-    let path_col_w = inner_w.saturating_sub(28).max(16);
+    // 2 (▸ ) + 2 (#) + 2 (gap) + 2 (gap) + 4 (ТИП) + 2 (gap) + 16 (СОСТОЯНИЕ) + запас = 33
+    let path_col_w = inner_w.saturating_sub(33).max(16);
 
     let header = Row::new(vec![
         Cell::from("#").style(Style::default().fg(STAR_MUTED)),
-        Cell::from("ФАЙЛ").style(Style::default().fg(accent).add_modifier(Modifier::BOLD)),
-        Cell::from("ТИП").style(Style::default().fg(accent).add_modifier(Modifier::BOLD)),
-        Cell::from("СОСТОЯНИЕ").style(Style::default().fg(accent).add_modifier(Modifier::BOLD)),
-    ])
-    .bottom_margin(0);
+        Cell::from("ФАЙЛ").style(Style::default().fg(STAR_MUTED).add_modifier(Modifier::BOLD)),
+        Cell::from("ТИП").style(Style::default().fg(STAR_MUTED).add_modifier(Modifier::BOLD)),
+        Cell::from("СОСТОЯНИЕ").style(Style::default().fg(STAR_MUTED).add_modifier(Modifier::BOLD)),
+    ]);
 
     let rows: Vec<Row> = if !app.loaded_once {
         let spin = SPINNER[app.tick % SPINNER.len()];
         vec![Row::new(vec![
             Cell::from(""),
             Cell::from(Line::from(vec![
-                Span::styled(format!("{spin} "), Style::default().fg(accent)),
+                Span::styled(format!("{spin} "), Style::default().fg(COOL)),
                 Span::styled("Поиск файлов Antigravity…", Style::default().fg(STAR_MUTED)),
             ])),
             Cell::from(""),
@@ -631,10 +662,10 @@ fn draw_targets_panel(frame: &mut Frame, area: Rect, app: &mut App) {
                     TargetKind::Js => "JS",
                 };
                 let (status_text, status_col, is_missing) = match &t.state {
-                    TargetState::Patched(_) => ("● пропатчен".to_string(), STATUS_OK, false),
-                    TargetState::Unpatched(_) => ("● не пропатчен".to_string(), STATUS_WARN, false),
-                    TargetState::Missing => ("○ нет файла".to_string(), STAR_FAINT, true),
-                    TargetState::Error(_) => ("✕ ошибка".to_string(), STATUS_ERR, false),
+                    TargetState::Patched(_) => ("● пропатчен", STATUS_OK, false),
+                    TargetState::Unpatched(_) => ("● не пропатчен", STATUS_WARN, false),
+                    TargetState::Missing => ("○ нет файла", STAR_FAINT, true),
+                    TargetState::Error(_) => ("✕ ошибка", STATUS_ERR, false),
                 };
                 let path_str = compact_path(&t.path, path_col_w);
                 let path_style = if is_missing {
@@ -659,7 +690,7 @@ fn draw_targets_panel(frame: &mut Frame, area: Rect, app: &mut App) {
 
     let (patched, existing) = app.target_counts();
     let title = if app.loaded_once {
-        format!("ЦЕЛИ · {patched}/{existing} пропатчено")
+        format!("ЦЕЛИ · {patched}/{existing}")
     } else {
         "ЦЕЛИ".into()
     };
@@ -675,7 +706,7 @@ fn draw_targets_panel(frame: &mut Frame, area: Rect, app: &mut App) {
     )
     .header(header)
     .column_spacing(2)
-    .block(panel_block(&title, FRAME, gemini_color(phase + 0.15)))
+    .block(panel_block(&title, FRAME, TITLE_TEXT))
     .row_highlight_style(Style::default().bg(SELECT_BG).add_modifier(Modifier::BOLD))
     .highlight_symbol("▸ ");
 
@@ -683,28 +714,8 @@ fn draw_targets_panel(frame: &mut Frame, area: Rect, app: &mut App) {
 }
 
 fn draw_status_panel(frame: &mut Frame, area: Rect, app: &App) {
-    let phase = app.aurora_phase();
-    let accent = gemini_color(phase + 0.35);
     let inner_w = area.width.saturating_sub(4) as usize;
     let mut lines: Vec<Line> = Vec::new();
-
-    // Фаза работы (как в Hunter CLI)
-    if let Some(label) = &app.busy {
-        let spin = SPINNER[app.tick % SPINNER.len()];
-        lines.push(Line::from(vec![
-            Span::styled(format!("{spin} "), Style::default().fg(accent).add_modifier(Modifier::BOLD)),
-            Span::styled(label.as_str(), Style::default().fg(STAR_TEXT).add_modifier(Modifier::BOLD)),
-        ]));
-    } else {
-        lines.push(Line::from(vec![
-            Span::styled("● ", Style::default().fg(STATUS_OK).add_modifier(Modifier::BOLD)),
-            Span::styled("ГОТОВ", Style::default().fg(STATUS_OK).add_modifier(Modifier::BOLD)),
-            Span::styled(
-                format!("  ·  {}", std::env::consts::OS),
-                Style::default().fg(STAR_MUTED),
-            ),
-        ]));
-    }
 
     // Компактная сводка процессов
     let proc_line = if !app.loaded_once {
@@ -725,7 +736,6 @@ fn draw_status_panel(frame: &mut Frame, area: Rect, app: &App) {
     };
     lines.push(proc_line);
 
-    // Тонкий разделитель внутри панели
     lines.push(Line::from(Span::styled(
         "─".repeat(inner_w.max(8)),
         Style::default().fg(FRAME),
@@ -778,7 +788,7 @@ fn draw_status_panel(frame: &mut Frame, area: Rect, app: &App) {
         }
         lines.push(Line::from(vec![
             Span::styled("GeoIP      ", Style::default().fg(STAR_MUTED)),
-            Span::styled(geo, Style::default().fg(accent).add_modifier(Modifier::BOLD)),
+            Span::styled(geo, Style::default().fg(STAR_TEXT).add_modifier(Modifier::BOLD)),
         ]));
         let api_span = match &report.probe_result {
             Some(Ok(_)) if report.probe_ok => {
@@ -808,7 +818,7 @@ fn draw_status_panel(frame: &mut Frame, area: Rect, app: &App) {
                 let col = if entry.ips.is_empty() { STATUS_ERR } else { STATUS_OK };
                 let short_host = entry.host.strip_suffix(".googleapis.com").unwrap_or(entry.host);
                 lines.push(Line::from(vec![
-                    Span::styled("› ", Style::default().fg(COOL)),
+                    Span::styled("› ", Style::default().fg(STAR_MUTED)),
                     Span::styled(format!("{short_host:<18} "), Style::default().fg(STAR_TEXT)),
                     Span::styled(val, Style::default().fg(col)),
                 ]));
@@ -817,20 +827,15 @@ fn draw_status_panel(frame: &mut Frame, area: Rect, app: &App) {
         lines.push(Line::from(""));
         lines.push(Line::from(vec![
             Span::styled("Нажмите ", Style::default().fg(STAR_MUTED)),
-            Span::styled("V/М", Style::default().fg(accent).add_modifier(Modifier::BOLD)),
+            Span::styled("V/М", Style::default().fg(STAR_TEXT).add_modifier(Modifier::BOLD)),
             Span::styled(" для проверки TLS и GeoIP", Style::default().fg(STAR_MUTED)),
         ]));
     }
 
-    let border_col = match &app.verify {
-        Some(r) if r.ok => STATUS_OK,
-        Some(_) => STATUS_WARN,
-        None => FRAME,
-    };
-    let title_col = match &app.verify {
-        Some(r) if r.ok => STATUS_OK,
-        Some(_) => STATUS_WARN,
-        None => accent,
+    let (border_col, title_col) = match &app.verify {
+        Some(r) if r.ok => (STATUS_OK, STATUS_OK),
+        Some(_) => (STATUS_WARN, STATUS_WARN),
+        None => (FRAME, TITLE_TEXT),
     };
 
     frame.render_widget(
@@ -851,7 +856,7 @@ fn draw_log_panel(frame: &mut Frame, area: Rect, app: &App) {
                 LogLevel::Ok => ("✓", STATUS_OK, STAR_TEXT),
                 LogLevel::Warn => ("!", STATUS_WARN, STATUS_WARN),
                 LogLevel::Err => ("✕", STATUS_ERR, STATUS_ERR),
-                LogLevel::Info => ("›", COOL, STAR_MUTED),
+                LogLevel::Info => ("›", STAR_MUTED, STAR_MUTED),
             };
             Line::from(vec![
                 Span::styled(format!("{mark} "), Style::default().fg(col).add_modifier(Modifier::BOLD)),
@@ -897,7 +902,6 @@ fn draw_status_line(frame: &mut Frame, area: Rect, app: &App, show_last_log: boo
 }
 
 fn draw_footer_line(frame: &mut Frame, area: Rect, app: &App) {
-    let phase = app.aurora_phase();
     let max_w = area.width as usize;
 
     let line = if app.mode == InputMode::AddPath {
@@ -909,7 +913,6 @@ fn draw_footer_line(frame: &mut Frame, area: Rect, app: &App) {
             Span::styled(" отмена", Style::default().fg(STAR_MUTED)),
         ])
     } else {
-        // В стиле Hunter CLI: открытая строка без рамки, мягкие инверсные плашки клавиш в градиенте Gemini
         let specs = [
             ("A/Ф", "патч"),
             ("N/Т", "без node"),
@@ -921,15 +924,14 @@ fn draw_footer_line(frame: &mut Frame, area: Rect, app: &App) {
         ];
         let mut spans = vec![Span::raw(" ")];
         let mut used = 1usize;
-        for (i, (k, label)) in specs.into_iter().enumerate() {
+        for (k, label) in specs {
             let chunk = k.chars().count() + label.chars().count() + 6;
             if used + chunk > max_w {
                 break;
             }
-            let key_col = gemini_color(phase + (i as f32) * 0.14);
             spans.push(Span::styled(
                 format!(" {k} "),
-                Style::default().fg(SPACE_BG).bg(key_col).add_modifier(Modifier::BOLD),
+                Style::default().fg(STAR_TEXT).bg(KEY_BG).add_modifier(Modifier::BOLD),
             ));
             spans.push(Span::styled(format!(" {label}   "), Style::default().fg(STAR_MUTED)));
             used += chunk;
@@ -940,7 +942,6 @@ fn draw_footer_line(frame: &mut Frame, area: Rect, app: &App) {
 }
 
 fn draw_add_path_modal(frame: &mut Frame, area: Rect, app: &App) {
-    let phase = app.aurora_phase();
     let w = area.width.min(72);
     let h = area.height.min(7);
     let x = area.x + area.width.saturating_sub(w) / 2;
@@ -948,7 +949,6 @@ fn draw_add_path_modal(frame: &mut Frame, area: Rect, app: &App) {
     let modal = Rect::new(x, y, w, h);
 
     frame.render_widget(Clear, modal);
-    let accent = gemini_color(phase + 0.2);
     let text = vec![
         Line::from(Span::styled(
             "Введите путь к папке установки Antigravity или конкретному файлу:",
@@ -956,12 +956,12 @@ fn draw_add_path_modal(frame: &mut Frame, area: Rect, app: &App) {
         )),
         Line::from(""),
         Line::from(vec![
-            Span::styled("▸ ", Style::default().fg(accent)),
+            Span::styled("▸ ", Style::default().fg(STAR_TEXT)),
             Span::styled(&app.path_input, Style::default().fg(STAR_TEXT).add_modifier(Modifier::BOLD)),
-            Span::styled("▌", Style::default().fg(accent)),
+            Span::styled("▌", Style::default().fg(COOL)),
         ]),
     ];
-    let block = panel_block("ДОБАВИТЬ ПУТЬ", accent, accent);
+    let block = panel_block("ДОБАВИТЬ ПУТЬ", TITLE_TEXT, TITLE_TEXT);
     frame.render_widget(Paragraph::new(text).wrap(Wrap { trim: false }).block(block), modal);
 }
 
@@ -976,7 +976,6 @@ fn run_loop(terminal: &mut ratatui::DefaultTerminal) -> io::Result<()> {
     let mut app = App::new_initial();
     app.trigger_refresh();
 
-    // ~8 кадров/с, как в Hunter CLI (глаз моргает примерно раз в 10 секунд)
     let tick_rate = Duration::from_millis(120);
     let mut last_tick = Instant::now();
 
@@ -1114,20 +1113,20 @@ mod tests {
     fn test_render_wide_narrow_and_modal_without_panic() {
         let mut app = mock_app();
 
-        // Широкий экран: глаз + AG-UNLOCKER + 3 панели
         let backend = TestBackend::new(128, 34);
         let mut terminal = Terminal::new(backend).unwrap();
         terminal.draw(|f| draw(f, &mut app)).unwrap();
         let buf = terminal.backend().buffer();
         let content: String = buf.content.iter().map(|c| c.symbol()).collect();
-        assert!(content.contains("Снятие клиентской блокировки Antigravity"));
+        assert!(content.contains("AG-Unlocker"));
+        assert!(content.contains("Снятие клиентской блокировки Google Antigravity"));
         assert!(content.contains("ЦЕЛИ"));
         assert!(content.contains("СТАТУС И СЕТЬ"));
         assert!(content.contains("ЖУРНАЛ"));
+        assert!(content.contains("language_server"));
         assert!(content.contains("Antigravity (+2), language_server"));
         assert!(content.contains("172.217.113.4 (+1)"));
 
-        // Узкий экран + модальное окно ввода пути
         app.mode = InputMode::AddPath;
         app.path_input = "/Applications/Antigravity.app".into();
         let narrow = TestBackend::new(76, 28);

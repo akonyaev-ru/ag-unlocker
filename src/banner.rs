@@ -1,287 +1,180 @@
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 
-pub const EYE_WIDTH: usize = 22;
-pub const EYE_HEIGHT: usize = 12;
-pub const MARK_HEIGHT: usize = EYE_HEIGHT.div_ceil(2);
-pub const MARK_GAP: usize = 3;
+pub const LOGO_WIDTH: usize = 18;
+pub const LOGO_HEIGHT: usize = 12;
+pub const MARK_HEIGHT: usize = LOGO_HEIGHT.div_ceil(2);
 
-/// Матрица глаза из Hunter CLI (22×12, рисуется полублоками █/▀/▄ в 6 строк).
-pub const EYE_LOGO: [&str; EYE_HEIGHT] = [
-    "........######........",
-    "......##########......",
-    "....##############....",
-    "..####.########.####..",
-    ".###..##########..###.",
-    ".#....#####..###....#.",
-    "#.....######.###.....#",
-    "......##########......",
-    ".......########.......",
-    "....#....####....#....",
-    "......#........#......",
-    "........######........",
+pub const SPACE_BG: Color = Color::Rgb(11, 14, 20);
+pub const RULE_COLOR: Color = Color::Rgb(44, 50, 68);
+pub const TITLE_WHITE: Color = Color::Rgb(244, 247, 255);
+pub const SUBTITLE_MUTED: Color = Color::Rgb(148, 160, 184);
+
+/// Детализированный пиксель-арт логотип Antigravity (18×12 логических пикселей = 6 строк полублоками).
+pub const ANTIGRAVITY_LOGO: [&str; LOGO_HEIGHT] = [
+    "........##........",
+    "......######......",
+    ".....########.....",
+    "....##########....",
+    "...############...",
+    "..######..######..",
+    "..#####....#####..",
+    ".#####......#####.",
+    ".####........####.",
+    ".####........####.",
+    "####..........####",
+    "####..........####",
 ];
 
-/// Три кадра моргания: веки сходятся, смыкаются и расходятся обратно.
-pub const EYE_BLINK: [[&str; EYE_HEIGHT]; 3] = [
-    [
-        "......................",
-        "......................",
-        "........######........",
-        "....##############....",
-        ".####################.",
-        "##....######.###....##",
-        "......##########......",
-        "....#.#..####..#.#....",
-        "........######........",
-        "......................",
-        "......................",
-        "......................",
-    ],
-    [
-        "......................",
-        "......................",
-        "......................",
-        "......................",
-        "######################",
-        "......................",
-        "......................",
-        "......................",
-        "......................",
-        "......................",
-        "......................",
-        "......................",
-    ],
-    [
-        "......................",
-        "......................",
-        "........######........",
-        "....##############....",
-        ".####################.",
-        "##....######.###....##",
-        "......##########......",
-        "....#.#..####..#.#....",
-        "........######........",
-        "......................",
-        "......................",
-        "......................",
-    ],
+// 3×3 сетка фирменных цветов логотипа Antigravity (как на референсе:
+// верх — оранжево-коралловый, левое крыло — жёлто-зелёный -> бирюзово-голубой,
+// центр/правое крыло — кораллово-розовый -> фиолетовый -> насыщенный синий).
+const GRID_COLORS: [[(u8, u8, u8); 3]; 3] = [
+    [(250, 204, 21), (255, 138, 43), (255, 86, 102)],   // верх: жёлтый — оранжевый — коралл
+    [(74, 222, 128), (236, 72, 153), (168, 85, 247)],   // середина: зелёный — розовый — фиолетовый
+    [(96, 205, 250), (99, 102, 241), (45, 114, 246)],   // низ: голубой — индиго — синий
 ];
 
-/// Полный логотип AG-UNLOCKER (6 строк × 91 символ, в стиле ANSI Shadow как Hunter CLI).
-pub const BIG: [&str; 6] = [
-    " █████╗  ██████╗       ██╗   ██╗███╗   ██╗██╗      ██████╗  ██████╗██╗  ██╗███████╗██████╗ ",
-    "██╔══██╗██╔════╝       ██║   ██║████╗  ██║██║     ██╔═══██╗██╔════╝██║ ██╔╝██╔════╝██╔══██╗",
-    "███████║██║  ███╗█████╗██║   ██║██╔██╗ ██║██║     ██║   ██║██║     █████╔╝ █████╗  ██████╔╝",
-    "██╔══██║██║   ██║╚════╝██║   ██║██║╚██╗██║██║     ██║   ██║██║     ██╔═██╗ ██╔══╝  ██╔══██╗",
-    "██║  ██║╚██████╔╝      ╚██████╔╝██║ ╚████║███████╗╚██████╔╝╚██████╗██║  ██╗███████╗██║  ██║",
-    "╚═╝  ╚═╝ ╚═════╝        ╚═════╝ ╚═╝  ╚═══╝╚══════╝ ╚═════╝  ╚═════╝╚═╝  ╚═╝╚══════╝╚═╝  ╚═╝",
-];
-
-/// Укороченный логотип для средних окон (6 строк × 68 символов).
-pub const MID: [&str; 6] = [
-    "██╗   ██╗███╗   ██╗██╗      ██████╗  ██████╗██╗  ██╗███████╗██████╗ ",
-    "██║   ██║████╗  ██║██║     ██╔═══██╗██╔════╝██║ ██╔╝██╔════╝██╔══██╗",
-    "██║   ██║██╔██╗ ██║██║     ██║   ██║██║     █████╔╝ █████╗  ██████╔╝",
-    "██║   ██║██║╚██╗██║██║     ██║   ██║██║     ██╔═██╗ ██╔══╝  ██╔══██╗",
-    "╚██████╔╝██║ ╚████║███████╗╚██████╔╝╚██████╗██║  ██╗███████╗██║  ██║",
-    " ╚═════╝ ╚═╝  ╚═══╝╚══════╝ ╚═════╝  ╚═════╝╚═╝  ╚═╝╚══════╝╚═╝  ╚═╝",
-];
-
-pub const BIG_WIDTH: usize = 91;
-pub const MID_WIDTH: usize = 68;
-pub const FULL_WIDTH: usize = EYE_WIDTH + MARK_GAP + BIG_WIDTH;
-
-/// Период моргания (~10 с при 8–9 кадрах/с). Моргание в конце периода, чтобы кадр 0 был открытым.
-pub const BLINK_PERIOD: usize = 82;
-pub const BLINK_START: usize = BLINK_PERIOD - EYE_BLINK.len();
-
-const GEMINI_STOPS: [(u8, u8, u8); 5] = [
-    (66, 133, 244),  // синий Gemini (#4285F4)
-    (123, 97, 255),  // индиго (#7B61FF)
-    (168, 85, 247),  // фиолетовый (#A855F7)
-    (236, 72, 153),  // розовая звезда (#EC4899)
-    (96, 213, 250),  // звёздный голубой (#60D5FA)
-];
-
-const STAR_MUTED: Color = Color::Rgb(132, 140, 170);
-
-pub fn gemini_color(t: f32) -> Color {
-    let wrapped = t.rem_euclid(1.0);
-    let n = GEMINI_STOPS.len();
-    let scaled = wrapped * n as f32;
-    let idx = (scaled.floor() as usize) % n;
-    let next = (idx + 1) % n;
-    let frac = scaled - scaled.floor();
-    let (r1, g1, b1) = GEMINI_STOPS[idx];
-    let (r2, g2, b2) = GEMINI_STOPS[next];
-    let lerp = |a: u8, b: u8| -> u8 { (a as f32 + (b as f32 - a as f32) * frac).round() as u8 };
-    Color::Rgb(lerp(r1, r2), lerp(g1, g2), lerp(b1, b2))
+fn lerp_u8(a: u8, b: u8, t: f32) -> u8 {
+    (a as f32 + (b as f32 - a as f32) * t).round().clamp(0.0, 255.0) as u8
 }
 
-pub fn blinking(tick: usize) -> bool {
-    (tick % BLINK_PERIOD) >= BLINK_START
+fn lerp_rgb(a: (u8, u8, u8), b: (u8, u8, u8), t: f32) -> (u8, u8, u8) {
+    (lerp_u8(a.0, b.0, t), lerp_u8(a.1, b.1, t), lerp_u8(a.2, b.2, t))
 }
 
-fn eye_frame(tick: usize) -> &'static [&'static str; EYE_HEIGHT] {
-    if blinking(tick) {
-        &EYE_BLINK[(tick % BLINK_PERIOD) - BLINK_START]
+fn sample_row(row: &[(u8, u8, u8); 3], u: f32) -> (u8, u8, u8) {
+    let u = u.clamp(0.0, 1.0);
+    if u <= 0.5 {
+        lerp_rgb(row[0], row[1], u * 2.0)
     } else {
-        &EYE_LOGO
+        lerp_rgb(row[1], row[2], (u - 0.5) * 2.0)
     }
 }
 
-fn eye_rows(tick: usize) -> [String; MARK_HEIGHT] {
-    let matrix = eye_frame(tick);
-    std::array::from_fn(|row_idx| {
-        let top = matrix[row_idx * 2].as_bytes();
-        let bottom = matrix[row_idx * 2 + 1].as_bytes();
-        let mut s = String::with_capacity(EYE_WIDTH * 3);
-        for col in 0..EYE_WIDTH {
-            let t = top[col] == b'#';
-            let b = bottom[col] == b'#';
-            let ch = match (t, b) {
-                (true, true) => '█',
-                (true, false) => '▀',
-                (false, true) => '▄',
-                (false, false) => ' ',
-            };
-            s.push(ch);
-        }
-        s
-    })
+/// Вычисляет цвет пикселя логотипа (col, row) с мягким живым световым переливом по фазе `tick`.
+pub fn logo_pixel_color(col: usize, row: usize, tick: usize) -> Color {
+    let u = (col as f32) / ((LOGO_WIDTH - 1) as f32);
+    let v = (row as f32) / ((LOGO_HEIGHT - 1) as f32);
+
+    let base = if v <= 0.5 {
+        let a = sample_row(&GRID_COLORS[0], u);
+        let b = sample_row(&GRID_COLORS[1], u);
+        lerp_rgb(a, b, v * 2.0)
+    } else {
+        let a = sample_row(&GRID_COLORS[1], u);
+        let b = sample_row(&GRID_COLORS[2], u);
+        lerp_rgb(a, b, (v - 0.5) * 2.0)
+    };
+
+    // Мягкая диагональная световая волна (живой отблеск только внутри логотипа)
+    let phase = (tick as f32) * 0.14;
+    let wave = ((u * 2.6 - v * 1.8 - phase).sin() * 0.5 + 0.5).powf(3.0);
+    let boost = wave * 0.24;
+    let r = lerp_u8(base.0, 255, boost);
+    let g = lerp_u8(base.1, 255, boost);
+    let b = lerp_u8(base.2, 255, boost);
+    Color::Rgb(r, g, b)
 }
 
-fn colorize_row(text: &str, row_idx: usize, phase: f32) -> Vec<Span<'static>> {
-    let chars: Vec<char> = text.chars().collect();
-    let denom = chars.len().max(1) as f32;
-    let row_shift = (row_idx as f32) * 0.055;
-    chars
-        .into_iter()
-        .enumerate()
-        .map(|(col, ch)| {
-            if ch == ' ' {
-                Span::raw(" ")
-            } else {
-                let col_shift = (col as f32) / (denom * 1.15);
-                Span::styled(
-                    ch.to_string(),
-                    Style::default().fg(gemini_color(phase + row_shift + col_shift)),
-                )
+fn logo_row_spans(row_idx: usize, tick: usize) -> Vec<Span<'static>> {
+    let top_row = row_idx * 2;
+    let bot_row = row_idx * 2 + 1;
+    let top_bytes = ANTIGRAVITY_LOGO[top_row].as_bytes();
+    let bot_bytes = ANTIGRAVITY_LOGO[bot_row].as_bytes();
+
+    let mut spans = Vec::with_capacity(LOGO_WIDTH);
+    for col in 0..LOGO_WIDTH {
+        let t_on = top_bytes[col] == b'#';
+        let b_on = bot_bytes[col] == b'#';
+        let span = match (t_on, b_on) {
+            (true, true) => {
+                let tc = logo_pixel_color(col, top_row, tick);
+                let bc = logo_pixel_color(col, bot_row, tick);
+                Span::styled("▀", Style::default().fg(tc).bg(bc))
             }
-        })
-        .collect()
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ArtMode {
-    FullWithEye,
-    BigOnly,
-    MidOnly,
-    Compact,
-}
-
-fn pick_mode(width: usize, allow_tall: bool) -> ArtMode {
-    if !allow_tall {
-        return ArtMode::Compact;
+            (true, false) => {
+                let tc = logo_pixel_color(col, top_row, tick);
+                Span::styled("▀", Style::default().fg(tc).bg(SPACE_BG))
+            }
+            (false, true) => {
+                let bc = logo_pixel_color(col, bot_row, tick);
+                Span::styled("▄", Style::default().fg(bc).bg(SPACE_BG))
+            }
+            (false, false) => Span::styled(" ", Style::default().bg(SPACE_BG)),
+        };
+        spans.push(span);
     }
-    if width >= FULL_WIDTH + 4 {
-        ArtMode::FullWithEye
-    } else if width >= BIG_WIDTH + 4 {
-        ArtMode::BigOnly
-    } else if width >= MID_WIDTH + 4 {
-        ArtMode::MidOnly
-    } else {
-        ArtMode::Compact
-    }
+    spans
 }
 
 pub fn header_height(width: usize, allow_tall: bool) -> u16 {
-    match pick_mode(width, allow_tall) {
-        ArtMode::Compact => 2,
-        ArtMode::FullWithEye | ArtMode::BigOnly | ArtMode::MidOnly => 10,
+    if allow_tall && width >= 62 {
+        9
+    } else {
+        2
     }
 }
 
-/// Градиентная линия-разделитель во всю ширину в цветах Gemini.
-pub fn gradient_rule(width: usize, phase: f32) -> Line<'static> {
-    let w = width.max(1);
-    let segments = 24usize.min(w);
-    let mut spans = Vec::with_capacity(segments);
-    let mut drawn = 0usize;
-    for i in 0..segments {
-        let edge = (w * (i + 1) + segments / 2) / segments;
-        let size = edge.saturating_sub(drawn);
-        if size > 0 {
-            let t = phase + (i as f32) / (segments as f32);
-            spans.push(Span::styled("─".repeat(size), Style::default().fg(gemini_color(t))));
-            drawn = edge;
-        }
-    }
-    Line::from(spans)
+pub fn thin_rule(width: usize) -> Line<'static> {
+    Line::from(Span::styled("─".repeat(width.max(1)), Style::default().fg(RULE_COLOR)))
 }
 
-/// Собирает шапку без рамок: глаз + AG-UNLOCKER + подпись + градиентная линейка.
-pub fn render_header(width: usize, allow_tall: bool, tick: usize, version: &str) -> Vec<Line<'static>> {
+/// Чистая шапка в духе референса: пиксельный логотип Antigravity слева + обычный белый текст AG-Unlocker справа.
+pub fn render_header(
+    width: usize,
+    allow_tall: bool,
+    tick: usize,
+    version: &str,
+    status_spans: Vec<Span<'static>>,
+) -> Vec<Line<'static>> {
     let w = width.max(1);
-    let phase = (tick as f32) * 0.018;
-    let mode = pick_mode(w, allow_tall);
-
-    if mode == ArtMode::Compact {
-        let sub = format!("AG-Unlocker  —  версия {version}");
-        let pad = w.saturating_sub(sub.chars().count()) / 2;
-        let mut spans = vec![Span::raw(" ".repeat(pad))];
-        spans.push(Span::styled(
-            "AG-Unlocker",
-            Style::default().fg(gemini_color(phase)).add_modifier(Modifier::BOLD),
-        ));
-        spans.push(Span::styled(
-            format!("  —  версия {version}"),
-            Style::default().fg(STAR_MUTED),
-        ));
-        return vec![Line::from(spans), gradient_rule(w, phase)];
+    if !allow_tall || w < 62 {
+        let mut spans = vec![
+            Span::raw("  "),
+            Span::styled("AG-Unlocker", Style::default().fg(TITLE_WHITE).add_modifier(Modifier::BOLD)),
+            Span::styled(format!("  v{version}  ·  "), Style::default().fg(SUBTITLE_MUTED)),
+        ];
+        spans.extend(status_spans);
+        return vec![Line::from(spans), thin_rule(w)];
     }
 
-    let mut lines = Vec::with_capacity(10);
+    let mut lines = Vec::with_capacity(9);
     lines.push(Line::from(""));
 
-    let eye = eye_rows(tick);
-    let (block_w, word_offset, word_w) = match mode {
-        ArtMode::FullWithEye => (FULL_WIDTH, EYE_WIDTH + MARK_GAP, BIG_WIDTH),
-        ArtMode::BigOnly => (BIG_WIDTH, 0, BIG_WIDTH),
-        ArtMode::MidOnly => (MID_WIDTH, 0, MID_WIDTH),
-        ArtMode::Compact => unreachable!(),
-    };
-    let left_pad = w.saturating_sub(block_w) / 2;
-
     for row_idx in 0..MARK_HEIGHT {
-        let combined = match mode {
-            ArtMode::FullWithEye => format!("{}{}{}", eye[row_idx], " ".repeat(MARK_GAP), BIG[row_idx]),
-            ArtMode::BigOnly => BIG[row_idx].to_string(),
-            ArtMode::MidOnly => MID[row_idx].to_string(),
-            ArtMode::Compact => unreachable!(),
-        };
-        let mut spans = vec![Span::raw(" ".repeat(left_pad))];
-        spans.extend(colorize_row(&combined, row_idx, phase));
+        let mut spans = vec![Span::raw("   ")];
+        spans.extend(logo_row_spans(row_idx, tick));
+        match row_idx {
+            1 => {
+                spans.push(Span::raw("     "));
+                spans.push(Span::styled(
+                    "AG-Unlocker",
+                    Style::default().fg(TITLE_WHITE).add_modifier(Modifier::BOLD),
+                ));
+                spans.push(Span::styled(
+                    format!("   v{version}"),
+                    Style::default().fg(SUBTITLE_MUTED),
+                ));
+            }
+            2 => {
+                spans.push(Span::raw("     "));
+                spans.push(Span::styled(
+                    "Снятие клиентской блокировки Google Antigravity",
+                    Style::default().fg(SUBTITLE_MUTED),
+                ));
+            }
+            4 => {
+                spans.push(Span::raw("     "));
+                spans.extend(status_spans.clone());
+            }
+            _ => {}
+        }
         lines.push(Line::from(spans));
     }
 
-    // Подпись центрируется под надписью (как _place_subtitle в Hunter CLI), чтобы глаз не уводил оптический центр
-    let subtitle = if w >= 64 {
-        format!("Снятие клиентской блокировки Antigravity — версия {version}")
-    } else {
-        format!("версия {version}")
-    };
-    let sub_len = subtitle.chars().count();
-    let word_center = left_pad + word_offset + word_w / 2;
-    let sub_pad = word_center.saturating_sub(sub_len / 2);
-    lines.push(Line::from(vec![
-        Span::raw(" ".repeat(sub_pad)),
-        Span::styled(subtitle, Style::default().fg(STAR_MUTED)),
-    ]));
-
     lines.push(Line::from(""));
-    lines.push(gradient_rule(w, phase));
+    lines.push(thin_rule(w));
     lines
 }
 
@@ -290,45 +183,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_ascii_art_and_eye_dimensions() {
-        for row in BIG {
-            assert_eq!(row.chars().count(), BIG_WIDTH);
+    fn test_antigravity_logo_dimensions() {
+        assert_eq!(ANTIGRAVITY_LOGO.len(), LOGO_HEIGHT);
+        for row in ANTIGRAVITY_LOGO {
+            assert_eq!(row.len(), LOGO_WIDTH);
         }
-        for row in MID {
-            assert_eq!(row.chars().count(), MID_WIDTH);
-        }
-        assert_eq!(EYE_LOGO.len(), EYE_HEIGHT);
-        for row in EYE_LOGO {
-            assert_eq!(row.len(), EYE_WIDTH);
-        }
-        for frame in EYE_BLINK {
-            assert_eq!(frame.len(), EYE_HEIGHT);
-            for row in frame {
-                assert_eq!(row.len(), EYE_WIDTH);
-            }
-        }
-    }
-
-    #[test]
-    fn test_blink_cycle_starts_open() {
-        assert!(!blinking(0));
-        assert!(!blinking(BLINK_START - 1));
-        assert!(blinking(BLINK_START));
-        assert!(blinking(BLINK_PERIOD - 1));
-        assert!(!blinking(BLINK_PERIOD));
     }
 
     #[test]
     fn test_header_heights_and_render() {
-        assert_eq!(header_height(128, true), 10);
-        assert_eq!(header_height(100, true), 10);
-        assert_eq!(header_height(78, true), 10);
+        assert_eq!(header_height(128, true), 9);
+        assert_eq!(header_height(62, true), 9);
         assert_eq!(header_height(50, true), 2);
         assert_eq!(header_height(128, false), 2);
 
-        let lines = render_header(128, true, 0, "0.4.0");
-        assert_eq!(lines.len(), 10);
-        let compact = render_header(50, true, 0, "0.4.0");
+        let lines = render_header(128, true, 0, "0.4.0", vec![Span::raw("Готов")]);
+        assert_eq!(lines.len(), 9);
+        let compact = render_header(50, true, 0, "0.4.0", vec![Span::raw("Готов")]);
         assert_eq!(compact.len(), 2);
     }
 }
