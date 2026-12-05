@@ -1118,7 +1118,7 @@ mod tests {
         terminal.draw(|f| draw(f, &mut app)).unwrap();
         let buf = terminal.backend().buffer();
         let content: String = buf.content.iter().map(|c| c.symbol()).collect();
-        assert!(content.contains("AG-Unlocker"));
+        assert!(content.contains("█████╗"));
         assert!(content.contains("Снятие клиентской блокировки Google Antigravity"));
         assert!(content.contains("ЦЕЛИ"));
         assert!(content.contains("СТАТУС И СЕТЬ"));

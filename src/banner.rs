@@ -6,6 +6,7 @@ use ratatui::text::{Line, Span};
 pub const GALAXY_WIDTH: usize = 24;
 pub const GALAXY_HEIGHT: usize = 16;
 pub const MARK_HEIGHT: usize = GALAXY_HEIGHT.div_ceil(2);
+const MARK_GAP: usize = 4;
 
 pub const SPACE_BG: Color = Color::Rgb(11, 14, 20);
 const SPACE_RGB: (u8, u8, u8) = (11, 14, 20);
@@ -23,6 +24,18 @@ const PALETTE: [(u8, u8, u8); 7] = [
     (74, 222, 128),  // мятно-зелёный
     (250, 204, 21),  // золотой
 ];
+
+/// Крупный логотип AG-UNLOCKER в стиле ANSI Shadow (6 строк × 91 символ).
+pub const BIG: [&str; 6] = [
+    " █████╗  ██████╗       ██╗   ██╗███╗   ██╗██╗      ██████╗  ██████╗██╗  ██╗███████╗██████╗ ",
+    "██╔══██╗██╔════╝       ██║   ██║████╗  ██║██║     ██╔═══██╗██╔════╝██║ ██╔╝██╔════╝██╔══██╗",
+    "███████║██║  ███╗█████╗██║   ██║██╔██╗ ██║██║     ██║   ██║██║     █████╔╝ █████╗  ██████╔╝",
+    "██╔══██║██║   ██║╚════╝██║   ██║██║╚██╗██║██║     ██║   ██║██║     ██╔═██╗ ██╔══╝  ██╔══██╗",
+    "██║  ██║╚██████╔╝      ╚██████╔╝██║ ╚████║███████╗╚██████╔╝╚██████╗██║  ██╗███████╗██║  ██║",
+    "╚═╝  ╚═╝ ╚═════╝        ╚═════╝ ╚═╝  ╚═══╝╚══════╝ ╚═════╝  ╚═════╝╚═╝  ╚═╝╚══════╝╚═╝  ╚═╝",
+];
+pub const BIG_WIDTH: usize = 91;
+const FULL_WIDTH: usize = GALAXY_WIDTH + MARK_GAP + BIG_WIDTH;
 
 fn lerp_u8(a: u8, b: u8, t: f32) -> u8 {
     (a as f32 + (b as f32 - a as f32) * t).round().clamp(0.0, 255.0) as u8
@@ -122,11 +135,56 @@ fn galaxy_row_spans(row_idx: usize, tick: usize) -> Vec<Span<'static>> {
     spans
 }
 
-pub fn header_height(width: usize, allow_tall: bool) -> u16 {
-    if allow_tall && width >= 68 {
-        11
+fn colorize_big_row(row: &str, row_idx: usize, phase: f32) -> Vec<Span<'static>> {
+    let total = row.chars().count().max(1) as f32;
+    let mut spans = Vec::with_capacity(BIG_WIDTH);
+    for (col_idx, ch) in row.chars().enumerate() {
+        if ch == ' ' {
+            spans.push(Span::styled(" ", Style::default().bg(SPACE_BG)));
+            continue;
+        }
+        let t = 0.02 + (col_idx as f32) / total * 0.88 + (row_idx as f32) * 0.022 - phase;
+        let base = sample_palette(t);
+        let (r, g, b) = if ch == '█' {
+            base
+        } else {
+            lerp_rgb(SPACE_RGB, base, 0.48)
+        };
+        spans.push(Span::styled(
+            ch.to_string(),
+            Style::default().fg(Color::Rgb(r, g, b)).bg(SPACE_BG),
+        ));
+    }
+    spans
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HeaderMode {
+    FullGalaxyAndBig,
+    BigOnly,
+    GalaxyAndText,
+    Compact,
+}
+
+fn pick_mode(width: usize, allow_tall: bool) -> HeaderMode {
+    if !allow_tall {
+        return HeaderMode::Compact;
+    }
+    if width >= FULL_WIDTH + 2 {
+        HeaderMode::FullGalaxyAndBig
+    } else if width >= BIG_WIDTH + 2 {
+        HeaderMode::BigOnly
+    } else if width >= 68 {
+        HeaderMode::GalaxyAndText
     } else {
-        2
+        HeaderMode::Compact
+    }
+}
+
+pub fn header_height(width: usize, allow_tall: bool) -> u16 {
+    match pick_mode(width, allow_tall) {
+        HeaderMode::FullGalaxyAndBig | HeaderMode::BigOnly | HeaderMode::GalaxyAndText => 11,
+        HeaderMode::Compact => 2,
     }
 }
 
@@ -134,7 +192,7 @@ pub fn thin_rule(width: usize) -> Line<'static> {
     Line::from(Span::styled("─".repeat(width.max(1)), Style::default().fg(RULE_COLOR)))
 }
 
-/// Чистая шапка: вращающаяся 3-рукавная пиксельная галактика слева + обычный белый заголовок `AG-Unlocker` справа.
+/// Шапка без рамок: вращающаяся 3-рукавная галактика слева + крупный градиентный `AG-UNLOCKER` справа.
 pub fn render_header(
     width: usize,
     allow_tall: bool,
@@ -143,12 +201,21 @@ pub fn render_header(
     status_spans: Vec<Span<'static>>,
 ) -> Vec<Line<'static>> {
     let w = width.max(1);
-    if !allow_tall || w < 68 {
-        let mut spans = vec![
-            Span::raw("  "),
-            Span::styled("AG-Unlocker", Style::default().fg(TITLE_WHITE).add_modifier(Modifier::BOLD)),
-            Span::styled(format!("  v{version}  ·  "), Style::default().fg(SUBTITLE_MUTED)),
-        ];
+    let phase = (tick as f32) * 0.008;
+    let mode = pick_mode(w, allow_tall);
+
+    if mode == HeaderMode::Compact {
+        let mut spans = vec![Span::raw("  ")];
+        let title = "AG-Unlocker";
+        let n = title.chars().count().max(1) as f32;
+        for (i, ch) in title.chars().enumerate() {
+            let (r, g, b) = sample_palette(0.02 + (i as f32) / n * 0.85 - phase);
+            spans.push(Span::styled(
+                ch.to_string(),
+                Style::default().fg(Color::Rgb(r, g, b)).add_modifier(Modifier::BOLD),
+            ));
+        }
+        spans.push(Span::styled(format!("  v{version}  ·  "), Style::default().fg(SUBTITLE_MUTED)));
         spans.extend(status_spans);
         return vec![Line::from(spans), thin_rule(w)];
     }
@@ -156,35 +223,90 @@ pub fn render_header(
     let mut lines = Vec::with_capacity(11);
     lines.push(Line::from(""));
 
-    for row_idx in 0..MARK_HEIGHT {
-        let mut spans = vec![Span::raw("   ")];
-        spans.extend(galaxy_row_spans(row_idx, tick));
-        match row_idx {
-            2 => {
-                spans.push(Span::raw("     "));
-                spans.push(Span::styled(
-                    "AG-Unlocker",
-                    Style::default().fg(TITLE_WHITE).add_modifier(Modifier::BOLD),
-                ));
-                spans.push(Span::styled(
-                    format!("   v{version}"),
-                    Style::default().fg(SUBTITLE_MUTED),
-                ));
+    match mode {
+        HeaderMode::FullGalaxyAndBig => {
+            let left_pad = w.saturating_sub(FULL_WIDTH) / 2;
+            let gap = " ".repeat(MARK_GAP);
+            for row_idx in 0..MARK_HEIGHT {
+                let mut spans = vec![Span::raw(" ".repeat(left_pad))];
+                spans.extend(galaxy_row_spans(row_idx, tick));
+                if row_idx < BIG.len() {
+                    spans.push(Span::raw(gap.clone()));
+                    spans.extend(colorize_big_row(BIG[row_idx], row_idx, phase));
+                } else if row_idx == 6 {
+                    spans.push(Span::raw(gap.clone()));
+                    spans.push(Span::styled(
+                        "Снятие клиентской блокировки Google Antigravity",
+                        Style::default().fg(SUBTITLE_MUTED),
+                    ));
+                    spans.push(Span::styled(
+                        format!("   ·   v{version}"),
+                        Style::default().fg(TITLE_WHITE),
+                    ));
+                } else if row_idx == 7 {
+                    spans.push(Span::raw(gap.clone()));
+                    spans.extend(status_spans.clone());
+                }
+                lines.push(Line::from(spans));
             }
-            3 => {
-                spans.push(Span::raw("     "));
-                spans.push(Span::styled(
+        }
+        HeaderMode::BigOnly => {
+            let left_pad = w.saturating_sub(BIG_WIDTH) / 2;
+            for (row_idx, row) in BIG.iter().enumerate() {
+                let mut spans = vec![Span::raw(" ".repeat(left_pad))];
+                spans.extend(colorize_big_row(row, row_idx, phase));
+                lines.push(Line::from(spans));
+            }
+            lines.push(Line::from(vec![
+                Span::raw(" ".repeat(left_pad)),
+                Span::styled(
                     "Снятие клиентской блокировки Google Antigravity",
                     Style::default().fg(SUBTITLE_MUTED),
-                ));
-            }
-            5 => {
-                spans.push(Span::raw("     "));
-                spans.extend(status_spans.clone());
-            }
-            _ => {}
+                ),
+                Span::styled(format!("   ·   v{version}"), Style::default().fg(TITLE_WHITE)),
+            ]));
+            let mut st = vec![Span::raw(" ".repeat(left_pad))];
+            st.extend(status_spans);
+            lines.push(Line::from(st));
         }
-        lines.push(Line::from(spans));
+        HeaderMode::GalaxyAndText => {
+            for row_idx in 0..MARK_HEIGHT {
+                let mut spans = vec![Span::raw("   ")];
+                spans.extend(galaxy_row_spans(row_idx, tick));
+                match row_idx {
+                    2 => {
+                        spans.push(Span::raw("    "));
+                        let title = "AG-Unlocker";
+                        let n = title.chars().count().max(1) as f32;
+                        for (i, ch) in title.chars().enumerate() {
+                            let (r, g, b) = sample_palette(0.02 + (i as f32) / n * 0.85 - phase);
+                            spans.push(Span::styled(
+                                ch.to_string(),
+                                Style::default().fg(Color::Rgb(r, g, b)).add_modifier(Modifier::BOLD),
+                            ));
+                        }
+                        spans.push(Span::styled(
+                            format!("   v{version}"),
+                            Style::default().fg(SUBTITLE_MUTED),
+                        ));
+                    }
+                    3 => {
+                        spans.push(Span::raw("    "));
+                        spans.push(Span::styled(
+                            "Снятие клиентской блокировки Google Antigravity",
+                            Style::default().fg(SUBTITLE_MUTED),
+                        ));
+                    }
+                    5 => {
+                        spans.push(Span::raw("    "));
+                        spans.extend(status_spans.clone());
+                    }
+                    _ => {}
+                }
+                lines.push(Line::from(spans));
+            }
+        }
+        HeaderMode::Compact => unreachable!(),
     }
 
     lines.push(Line::from(""));
@@ -197,7 +319,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_galaxy_core_rotation_and_clean_corners() {
+    fn test_big_logo_dimensions_and_galaxy() {
+        for row in BIG {
+            assert_eq!(row.chars().count(), BIG_WIDTH);
+        }
         // Центр галактики всегда светится
         assert!(galaxy_pixel(GALAXY_WIDTH / 2, GALAXY_HEIGHT / 2, 0).is_some());
         // В углах нет фоновых звёзд и артефактов
@@ -219,12 +344,17 @@ mod tests {
     #[test]
     fn test_header_heights_and_render() {
         assert_eq!(header_height(128, true), 11);
-        assert_eq!(header_height(68, true), 11);
+        assert_eq!(header_height(100, true), 11);
+        assert_eq!(header_height(76, true), 11);
         assert_eq!(header_height(50, true), 2);
         assert_eq!(header_height(128, false), 2);
 
-        let lines = render_header(128, true, 0, "0.4.0", vec![Span::raw("Готов")]);
-        assert_eq!(lines.len(), 11);
+        let full = render_header(128, true, 0, "0.4.0", vec![Span::raw("Готов")]);
+        assert_eq!(full.len(), 11);
+        let mid = render_header(100, true, 0, "0.4.0", vec![Span::raw("Готов")]);
+        assert_eq!(mid.len(), 11);
+        let narrow = render_header(76, true, 0, "0.4.0", vec![Span::raw("Готов")]);
+        assert_eq!(narrow.len(), 11);
         let compact = render_header(50, true, 0, "0.4.0", vec![Span::raw("Готов")]);
         assert_eq!(compact.len(), 2);
     }
