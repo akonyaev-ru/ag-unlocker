@@ -6,7 +6,7 @@ use ratatui::text::{Line, Span};
 pub const GALAXY_WIDTH: usize = 24;
 pub const GALAXY_HEIGHT: usize = 16;
 pub const MARK_HEIGHT: usize = GALAXY_HEIGHT.div_ceil(2);
-const MARK_GAP: usize = 4;
+const MARK_GAP: usize = 5;
 
 pub const SPACE_BG: Color = Color::Rgb(11, 14, 20);
 const SPACE_RGB: (u8, u8, u8) = (11, 14, 20);
@@ -25,17 +25,22 @@ const PALETTE: [(u8, u8, u8); 7] = [
     (250, 204, 21),  // золотой
 ];
 
-/// Крупный логотип AG-UNLOCKER в стиле ANSI Shadow (6 строк × 91 символ).
-pub const BIG: [&str; 6] = [
-    " █████╗  ██████╗       ██╗   ██╗███╗   ██╗██╗      ██████╗  ██████╗██╗  ██╗███████╗██████╗ ",
-    "██╔══██╗██╔════╝       ██║   ██║████╗  ██║██║     ██╔═══██╗██╔════╝██║ ██╔╝██╔════╝██╔══██╗",
-    "███████║██║  ███╗█████╗██║   ██║██╔██╗ ██║██║     ██║   ██║██║     █████╔╝ █████╗  ██████╔╝",
-    "██╔══██║██║   ██║╚════╝██║   ██║██║╚██╗██║██║     ██║   ██║██║     ██╔═██╗ ██╔══╝  ██╔══██╗",
-    "██║  ██║╚██████╔╝      ╚██████╔╝██║ ╚████║███████╗╚██████╔╝╚██████╗██║  ██╗███████╗██║  ██║",
-    "╚═╝  ╚═╝ ╚═════╝        ╚═════╝ ╚═╝  ╚═══╝╚══════╝ ╚═════╝  ╚═════╝╚═╝  ╚═╝╚══════╝╚═╝  ╚═╝",
+/// Плоский бесшовный пиксельный логотип `AG-Unlocker` (8 логических строк = 4 строки терминала, 72 колонки).
+/// Рисуется сплошным фоном `" "` и полублоками `▀`/`▄` — без теней и без чёрных полос между символами.
+const WORDMARK_HEIGHT: usize = 8;
+const WORDMARK_ROWS: usize = WORDMARK_HEIGHT / 2;
+pub const WORDMARK_WIDTH: usize = 72;
+const WORDMARK: [&str; WORDMARK_HEIGHT] = [
+    "..###....#####.......##...##........##...............##.................",
+    ".##.##..##...##......##...##........##...............##.................",
+    "##...##.##...........##...##.##.##..##..####...#####.##..##..####..##.##",
+    "##...##.##..###......##...##.###.##.##.##..##.##.....##.##..##..##.###..",
+    "#######.##...##.####.##...##.##..##.##.##..##.##.....####...######.##...",
+    "##...##.##...##......##...##.##..##.##.##..##.##.....##.##..##.....##...",
+    "##...##.##...##......##...##.##..##.##.##..##.##.....##..##.##..##.##...",
+    "##...##..#####........#####..##..##.##..####...#####.##..##..####..##...",
 ];
-pub const BIG_WIDTH: usize = 91;
-const FULL_WIDTH: usize = GALAXY_WIDTH + MARK_GAP + BIG_WIDTH;
+const FULL_WIDTH: usize = GALAXY_WIDTH + MARK_GAP + WORDMARK_WIDTH;
 
 fn lerp_u8(a: u8, b: u8, t: f32) -> u8 {
     (a as f32 + (b as f32 - a as f32) * t).round().clamp(0.0, 255.0) as u8
@@ -125,6 +130,7 @@ fn galaxy_row_spans(row_idx: usize, tick: usize) -> Vec<Span<'static>> {
         let top = galaxy_pixel(col, top_row, tick);
         let bot = galaxy_pixel(col, bot_row, tick);
         let span = match (top, bot) {
+            (Some(tc), Some(bc)) if tc == bc => Span::styled(" ", Style::default().bg(tc)),
             (Some(tc), Some(bc)) => Span::styled("▀", Style::default().fg(tc).bg(bc)),
             (Some(tc), None) => Span::styled("▀", Style::default().fg(tc).bg(SPACE_BG)),
             (None, Some(bc)) => Span::styled("▄", Style::default().fg(bc).bg(SPACE_BG)),
@@ -135,33 +141,52 @@ fn galaxy_row_spans(row_idx: usize, tick: usize) -> Vec<Span<'static>> {
     spans
 }
 
-fn colorize_big_row(row: &str, row_idx: usize, phase: f32) -> Vec<Span<'static>> {
-    let total = row.chars().count().max(1) as f32;
-    let mut spans = Vec::with_capacity(BIG_WIDTH);
-    for (col_idx, ch) in row.chars().enumerate() {
-        if ch == ' ' {
+fn wordmark_row_spans(wm_row: usize, phase: f32) -> Vec<Span<'static>> {
+    let top_bytes = WORDMARK[wm_row * 2].as_bytes();
+    let bot_bytes = WORDMARK[wm_row * 2 + 1].as_bytes();
+    let mut spans = Vec::with_capacity(WORDMARK_WIDTH);
+
+    for col in 0..WORDMARK_WIDTH {
+        let top = top_bytes[col] == b'#';
+        let bot = bot_bytes[col] == b'#';
+        if !top && !bot {
             spans.push(Span::styled(" ", Style::default().bg(SPACE_BG)));
             continue;
         }
-        let t = 0.02 + (col_idx as f32) / total * 0.88 + (row_idx as f32) * 0.022 - phase;
-        let base = sample_palette(t);
-        let (r, g, b) = if ch == '█' {
-            base
-        } else {
-            lerp_rgb(SPACE_RGB, base, 0.48)
+        let t = 0.02 + (col as f32) / (WORDMARK_WIDTH as f32) * 0.86 - phase;
+        let (r, g, b) = sample_palette(t);
+        let color = Color::Rgb(r, g, b);
+        let span = match (top, bot) {
+            // Сплошной фон ячейки даёт идеально ровную заливку без полос в любом терминале
+            (true, true) => Span::styled(" ", Style::default().bg(color)),
+            (true, false) => Span::styled("▀", Style::default().fg(color).bg(SPACE_BG)),
+            (false, true) => Span::styled("▄", Style::default().fg(color).bg(SPACE_BG)),
+            (false, false) => unreachable!(),
         };
-        spans.push(Span::styled(
-            ch.to_string(),
-            Style::default().fg(Color::Rgb(r, g, b)).bg(SPACE_BG),
-        ));
+        spans.push(span);
     }
     spans
 }
 
+fn gradient_inline_title(phase: f32) -> Vec<Span<'static>> {
+    let title = "AG-Unlocker";
+    let n = title.chars().count().max(1) as f32;
+    title
+        .chars()
+        .enumerate()
+        .map(|(i, ch)| {
+            let (r, g, b) = sample_palette(0.02 + (i as f32) / n * 0.85 - phase);
+            Span::styled(
+                ch.to_string(),
+                Style::default().fg(Color::Rgb(r, g, b)).add_modifier(Modifier::BOLD),
+            )
+        })
+        .collect()
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum HeaderMode {
-    FullGalaxyAndBig,
-    BigOnly,
+    FullGalaxyAndWordmark,
     GalaxyAndText,
     Compact,
 }
@@ -170,10 +195,8 @@ fn pick_mode(width: usize, allow_tall: bool) -> HeaderMode {
     if !allow_tall {
         return HeaderMode::Compact;
     }
-    if width >= FULL_WIDTH + 2 {
-        HeaderMode::FullGalaxyAndBig
-    } else if width >= BIG_WIDTH + 2 {
-        HeaderMode::BigOnly
+    if width >= FULL_WIDTH + 6 {
+        HeaderMode::FullGalaxyAndWordmark
     } else if width >= 68 {
         HeaderMode::GalaxyAndText
     } else {
@@ -183,7 +206,7 @@ fn pick_mode(width: usize, allow_tall: bool) -> HeaderMode {
 
 pub fn header_height(width: usize, allow_tall: bool) -> u16 {
     match pick_mode(width, allow_tall) {
-        HeaderMode::FullGalaxyAndBig | HeaderMode::BigOnly | HeaderMode::GalaxyAndText => 11,
+        HeaderMode::FullGalaxyAndWordmark | HeaderMode::GalaxyAndText => 11,
         HeaderMode::Compact => 2,
     }
 }
@@ -192,7 +215,7 @@ pub fn thin_rule(width: usize) -> Line<'static> {
     Line::from(Span::styled("─".repeat(width.max(1)), Style::default().fg(RULE_COLOR)))
 }
 
-/// Шапка без рамок: вращающаяся 3-рукавная галактика слева + крупный градиентный `AG-UNLOCKER` справа.
+/// Чистая шапка: вращающаяся 3-рукавная галактика слева + плоский градиентный `AG-Unlocker` справа.
 pub fn render_header(
     width: usize,
     allow_tall: bool,
@@ -206,15 +229,7 @@ pub fn render_header(
 
     if mode == HeaderMode::Compact {
         let mut spans = vec![Span::raw("  ")];
-        let title = "AG-Unlocker";
-        let n = title.chars().count().max(1) as f32;
-        for (i, ch) in title.chars().enumerate() {
-            let (r, g, b) = sample_palette(0.02 + (i as f32) / n * 0.85 - phase);
-            spans.push(Span::styled(
-                ch.to_string(),
-                Style::default().fg(Color::Rgb(r, g, b)).add_modifier(Modifier::BOLD),
-            ));
-        }
+        spans.extend(gradient_inline_title(phase));
         spans.push(Span::styled(format!("  v{version}  ·  "), Style::default().fg(SUBTITLE_MUTED)));
         spans.extend(status_spans);
         return vec![Line::from(spans), thin_rule(w)];
@@ -224,15 +239,15 @@ pub fn render_header(
     lines.push(Line::from(""));
 
     match mode {
-        HeaderMode::FullGalaxyAndBig => {
-            let left_pad = w.saturating_sub(FULL_WIDTH) / 2;
+        HeaderMode::FullGalaxyAndWordmark => {
+            let left_pad = "    ";
             let gap = " ".repeat(MARK_GAP);
             for row_idx in 0..MARK_HEIGHT {
-                let mut spans = vec![Span::raw(" ".repeat(left_pad))];
+                let mut spans = vec![Span::raw(left_pad)];
                 spans.extend(galaxy_row_spans(row_idx, tick));
-                if let Some(big_row) = BIG.get(row_idx) {
+                if (1..=WORDMARK_ROWS).contains(&row_idx) {
                     spans.push(Span::raw(gap.clone()));
-                    spans.extend(colorize_big_row(big_row, row_idx, phase));
+                    spans.extend(wordmark_row_spans(row_idx - 1, phase));
                 } else if row_idx == 6 {
                     spans.push(Span::raw(gap.clone()));
                     spans.push(Span::styled(
@@ -250,25 +265,6 @@ pub fn render_header(
                 lines.push(Line::from(spans));
             }
         }
-        HeaderMode::BigOnly => {
-            let left_pad = w.saturating_sub(BIG_WIDTH) / 2;
-            for (row_idx, row) in BIG.iter().enumerate() {
-                let mut spans = vec![Span::raw(" ".repeat(left_pad))];
-                spans.extend(colorize_big_row(row, row_idx, phase));
-                lines.push(Line::from(spans));
-            }
-            lines.push(Line::from(vec![
-                Span::raw(" ".repeat(left_pad)),
-                Span::styled(
-                    "Снятие клиентской блокировки Google Antigravity",
-                    Style::default().fg(SUBTITLE_MUTED),
-                ),
-                Span::styled(format!("   ·   v{version}"), Style::default().fg(TITLE_WHITE)),
-            ]));
-            let mut st = vec![Span::raw(" ".repeat(left_pad))];
-            st.extend(status_spans);
-            lines.push(Line::from(st));
-        }
         HeaderMode::GalaxyAndText => {
             for row_idx in 0..MARK_HEIGHT {
                 let mut spans = vec![Span::raw("   ")];
@@ -276,15 +272,7 @@ pub fn render_header(
                 match row_idx {
                     2 => {
                         spans.push(Span::raw("    "));
-                        let title = "AG-Unlocker";
-                        let n = title.chars().count().max(1) as f32;
-                        for (i, ch) in title.chars().enumerate() {
-                            let (r, g, b) = sample_palette(0.02 + (i as f32) / n * 0.85 - phase);
-                            spans.push(Span::styled(
-                                ch.to_string(),
-                                Style::default().fg(Color::Rgb(r, g, b)).add_modifier(Modifier::BOLD),
-                            ));
-                        }
+                        spans.extend(gradient_inline_title(phase));
                         spans.push(Span::styled(
                             format!("   v{version}"),
                             Style::default().fg(SUBTITLE_MUTED),
@@ -319,9 +307,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_big_logo_dimensions_and_galaxy() {
-        for row in BIG {
-            assert_eq!(row.chars().count(), BIG_WIDTH);
+    fn test_wordmark_dimensions_and_galaxy() {
+        for row in WORDMARK {
+            assert_eq!(row.len(), WORDMARK_WIDTH);
         }
         // Центр галактики всегда светится
         assert!(galaxy_pixel(GALAXY_WIDTH / 2, GALAXY_HEIGHT / 2, 0).is_some());
@@ -344,17 +332,15 @@ mod tests {
     #[test]
     fn test_header_heights_and_render() {
         assert_eq!(header_height(128, true), 11);
-        assert_eq!(header_height(100, true), 11);
-        assert_eq!(header_height(76, true), 11);
+        assert_eq!(header_height(90, true), 11);
+        assert_eq!(header_height(68, true), 11);
         assert_eq!(header_height(50, true), 2);
         assert_eq!(header_height(128, false), 2);
 
         let full = render_header(128, true, 0, "0.4.0", vec![Span::raw("Готов")]);
         assert_eq!(full.len(), 11);
-        let mid = render_header(100, true, 0, "0.4.0", vec![Span::raw("Готов")]);
+        let mid = render_header(90, true, 0, "0.4.0", vec![Span::raw("Готов")]);
         assert_eq!(mid.len(), 11);
-        let narrow = render_header(76, true, 0, "0.4.0", vec![Span::raw("Готов")]);
-        assert_eq!(narrow.len(), 11);
         let compact = render_header(50, true, 0, "0.4.0", vec![Span::raw("Готов")]);
         assert_eq!(compact.len(), 2);
     }
