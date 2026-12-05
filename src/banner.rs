@@ -223,9 +223,9 @@ mod tests {
         assert_eq!(header_height(50, true), 2);
         assert_eq!(header_height(128, false), 2);
 
-        let lines = render_header(128, true, 0, "0.4.0", vec![Span::raw("Готов")]);
+        let lines = render_header(128, true, 0, "0.5.0", vec![Span::raw("Готов")]);
         assert_eq!(lines.len(), 11);
-        let compact = render_header(50, true, 0, "0.4.0", vec![Span::raw("Готов")]);
+        let compact = render_header(50, true, 0, "0.5.0", vec![Span::raw("Готов")]);
         assert_eq!(compact.len(), 2);
     }
 }
