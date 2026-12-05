@@ -1,9 +1,9 @@
-use std::f32::consts::{FRAC_PI_2, TAU};
+use std::f32::consts::TAU;
 
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 
-pub const GALAXY_WIDTH: usize = 30;
+pub const GALAXY_WIDTH: usize = 24;
 pub const GALAXY_HEIGHT: usize = 16;
 pub const MARK_HEIGHT: usize = GALAXY_HEIGHT.div_ceil(2);
 
@@ -42,69 +42,63 @@ fn sample_palette(t: f32) -> (u8, u8, u8) {
     lerp_rgb(PALETTE[i], PALETTE[j], scaled - scaled.floor())
 }
 
-/// Вычисляет цвет логического пикселя `(col, row)` детализированной 4-рукавной
-/// (2 главных + 2 вторичных рукава) наклонной спиральной галактики с плавным медленным вращением.
+/// Вычисляет цвет логического пикселя `(col, row)` чёткой 3-рукавной спиральной галактики
+/// без фоновых звёзд и размытой дымки, с плавным медленным вращением.
 pub fn galaxy_pixel(col: usize, row: usize, tick: usize) -> Option<Color> {
     let cx = (GALAXY_WIDTH - 1) as f32 / 2.0;
     let cy = (GALAXY_HEIGHT - 1) as f32 / 2.0;
 
-    // Учитываем физические пропорции полублока `▀`/`▄` (~10×9) и лёгкий 3D-наклон диска
+    // Учитываем пропорции полублока `▀`/`▄` (~10×9) и лёгкий наклон диска
     let ux = col as f32 - cx;
     let uy = (row as f32 - cy) * 0.90;
-    let tilt: f32 = -0.14;
+    let tilt: f32 = -0.08;
     let (st, ct) = tilt.sin_cos();
     let rx = ux * ct - uy * st;
     let ry = ux * st + uy * ct;
 
-    let gx = rx / 13.4;
+    let gx = rx / 9.0;
     let gy = ry / 7.2;
     let r = gx.hypot(gy);
-    if r > 1.02 {
+    if r > 1.03 {
         return None;
     }
 
     // Спокойное медленное вращение (~16.8 с на полный оборот при шаге 120 мс)
     let rot = (tick as f32) * 0.045;
     let ang = gy.atan2(gx) - rot;
-    let swirl = ang - 4.8 * r.powf(0.88);
+    let swirl = ang - 3.9 * r.powf(0.88);
 
-    // 2 плотных главных рукава, сужающихся к внешнему краю
-    let w1 = 0.5 + 0.5 * (2.0 * swirl).cos();
-    let p1 = 2.4 + r * 2.8;
-    let main_arm = w1.powf(p1);
+    // 3 чётких симметричных спиральных рукава, сужающихся к внешнему краю
+    let wave = 0.5 + 0.5 * (3.0 * swirl).cos();
+    let power = 1.9 + r * 2.4;
+    let arm = wave.powf(power);
 
-    // 2 тонких вторичных рукава внутри тёмных пылевых промежутков
-    let w2 = 0.5 + 0.5 * (2.0 * (swirl - FRAC_PI_2)).cos();
-    let sec_mask = (1.0 - (r - 0.55).abs() / 0.30).max(0.0);
-    let sec_arm = w2.powf(5.2) * 0.62 * sec_mask;
-
-    let core = (-r * r * 17.0).exp();
-    let env = if r < 0.72 { 1.0 } else { (1.0 - (r - 0.72) / 0.30).max(0.0) };
-    let val = core.max(main_arm.max(sec_arm) * env);
+    let core = (-r * r * 18.0).exp();
+    let env = if r < 0.72 { 1.0 } else { (1.0 - (r - 0.72) / 0.31).max(0.0) };
+    let val = core.max(arm * env);
 
     // Чёткий порог без размытой дымки между рукавами
-    if val < 0.31 {
+    if val < 0.30 {
         return None;
     }
 
-    // Звёздные узлы вдоль рукавов, вращающиеся вместе с диском
-    let knot = 0.5 + 0.5 * (r * 24.0 + swirl * 3.0).sin();
-    let raw_ang = (row as f32 - cy).atan2((col as f32 - cx) * 0.55);
-    let hue_t = (raw_ang / TAU + 0.14 + r * 0.25 - rot * 0.03).rem_euclid(1.0);
+    // Цвет и звёздные узлы вращаются вместе с рукавами галактики
+    let knot = 0.5 + 0.5 * (r * 22.0 + swirl * 3.0).sin();
+    let hue_t = (ang / TAU + 0.12 + r * 0.25).rem_euclid(1.0);
     let base = sample_palette(hue_t);
 
     // Квантованная пиксель-арт градация: ядро → гребень рукава → тело → тёмная кромка
-    let (cr, cg, cb) = if core > 0.62 {
+    let (cr, cg, cb) = if core > 0.64 {
         lerp_rgb(base, (255, 252, 240), 0.92)
-    } else if core > 0.34 {
-        lerp_rgb(base, (255, 242, 210), 0.52)
+    } else if core > 0.35 {
+        lerp_rgb(base, (255, 242, 212), 0.52)
     } else if val > 0.68 {
-        let boost = if knot > 0.72 { 0.40 } else { 0.14 };
+        let boost = if knot > 0.74 { 0.36 } else { 0.14 };
         lerp_rgb(base, (255, 252, 248), boost)
     } else if val > 0.46 {
         base
     } else {
-        lerp_rgb(SPACE_RGB, base, 0.50)
+        lerp_rgb(SPACE_RGB, base, 0.48)
     };
     Some(Color::Rgb(cr, cg, cb))
 }
@@ -129,7 +123,7 @@ fn galaxy_row_spans(row_idx: usize, tick: usize) -> Vec<Span<'static>> {
 }
 
 pub fn header_height(width: usize, allow_tall: bool) -> u16 {
-    if allow_tall && width >= 74 {
+    if allow_tall && width >= 68 {
         11
     } else {
         2
@@ -140,7 +134,7 @@ pub fn thin_rule(width: usize) -> Line<'static> {
     Line::from(Span::styled("─".repeat(width.max(1)), Style::default().fg(RULE_COLOR)))
 }
 
-/// Чистая шапка: вращающаяся пиксельная галактика слева + обычный белый заголовок `AG-Unlocker` справа.
+/// Чистая шапка: вращающаяся 3-рукавная пиксельная галактика слева + обычный белый заголовок `AG-Unlocker` справа.
 pub fn render_header(
     width: usize,
     allow_tall: bool,
@@ -149,7 +143,7 @@ pub fn render_header(
     status_spans: Vec<Span<'static>>,
 ) -> Vec<Line<'static>> {
     let w = width.max(1);
-    if !allow_tall || w < 74 {
+    if !allow_tall || w < 68 {
         let mut spans = vec![
             Span::raw("  "),
             Span::styled("AG-Unlocker", Style::default().fg(TITLE_WHITE).add_modifier(Modifier::BOLD)),
@@ -225,7 +219,7 @@ mod tests {
     #[test]
     fn test_header_heights_and_render() {
         assert_eq!(header_height(128, true), 11);
-        assert_eq!(header_height(74, true), 11);
+        assert_eq!(header_height(68, true), 11);
         assert_eq!(header_height(50, true), 2);
         assert_eq!(header_height(128, false), 2);
 
