@@ -230,9 +230,9 @@ pub fn render_header(
             for row_idx in 0..MARK_HEIGHT {
                 let mut spans = vec![Span::raw(" ".repeat(left_pad))];
                 spans.extend(galaxy_row_spans(row_idx, tick));
-                if row_idx < BIG.len() {
+                if let Some(big_row) = BIG.get(row_idx) {
                     spans.push(Span::raw(gap.clone()));
-                    spans.extend(colorize_big_row(BIG[row_idx], row_idx, phase));
+                    spans.extend(colorize_big_row(big_row, row_idx, phase));
                 } else if row_idx == 6 {
                     spans.push(Span::raw(gap.clone()));
                     spans.push(Span::styled(
